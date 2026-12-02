@@ -274,12 +274,13 @@ export default function CatalogTable({
   };
 
   const getDisplayCaixa = (d) => {
-    if (!d.caixa) return <span className="text-empty">—</span>;
-    const isNumeric = !isNaN(Number(d.caixa)) && String(d.caixa).trim() !== '';
+    const valor = String(d.caixa ?? '').trim();
+    if (!valor) return <span className="text-empty">—</span>;
+    const isNumeric = !isNaN(Number(valor));
     if (d.loja === 'Loja 1' && isNumeric) {
-      return `Caixa ${d.caixa}`;
+      return `Caixa ${valor}`;
     }
-    return d.caixa;
+    return valor;
   };
 
   const getEdicaoTag = (d) => {

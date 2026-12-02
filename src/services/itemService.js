@@ -2,13 +2,11 @@ import { supabase } from '@/lib/supabase';
 import {
   removeAcentos,
   extractSearchTokens,
-  createRelevanceScorer,
   accentInsensitivePattern,
-  ehAnoDaBusca,
-  bateAnoDoItem,
 } from '@/utils/stringUtils';
 import { caixaService } from '@/services/caixaService';
 import { createStockWriteService } from '@/services/stockWriteService.mjs';
+import { createCatalogFetchService, isVideoCategory } from '@/services/catalogFetchService.mjs';
 
 function avisarVitrine({ category, ids }) {
   fetch('/api/vitrine/revalidar', {
@@ -19,35 +17,18 @@ function avisarVitrine({ category, ids }) {
   }).catch(() => {});
 }
 
-const stockWriteService = createStockWriteService({
-  rpc: (...args) => supabase.rpc(...args),
-  invalidateCache: () => caixaService.invalidateCache(),
-  notifyChange: avisarVitrine,
+const catalogFetchService = createCatalogFetchService({
+  from: (table) => supabase.from(table),
 });
 
-const isVideoCategory = (category) => category === 'dvds' || category === 'vhs';
-
-/**
- * Aplica filtros de caixa na query Supabase suportando variações de Loja 1 e Loja 2
- */
-function aplicarFiltroCaixaNaQuery(query, filtroCaixa) {
-  if (!filtroCaixa) return query;
-
-  const matchSufixoB = filtroCaixa.match(/^(?:caixa|c)?\s*(\d+)\s*b$/i);
-  const matchNumeroPuro = filtroCaixa.match(/^(?:caixa|c)?\s*(\d+)$/i);
-
-  if (matchSufixoB) {
-    const numero = matchSufixoB[1];
-    return query.in('caixa', [`Caixa ${numero}B`, `Caixa ${numero}b`, `${numero}B`, `${numero}b`]);
-  }
-
-  if (matchNumeroPuro) {
-    const numero = matchNumeroPuro[1];
-    return query.in('caixa', [numero, `Caixa ${numero}`]);
-  }
-
-  return query.eq('caixa', filtroCaixa);
-}
+const stockWriteService = createStockWriteService({
+  rpc: (...args) => supabase.rpc(...args),
+  invalidateCache: () => {
+    caixaService.invalidateCache();
+    catalogFetchService.invalidateOrderCache();
+  },
+  notifyChange: avisarVitrine,
+});
 
 async function buscarCopiasInativas(category, { titulo, artista, excludeId = null }) {
   if (!titulo || titulo.trim().length < 2) return [];
@@ -111,108 +92,12 @@ export const itemService = {
   /**
    * Busca itens do catálogo com suporte a paginação, filtros, ordenação e pesquisa fonética
    */
-  async fetchItems(category, {
-    pagina = 1,
-    itensPorPagina = 50,
-    filtroCaixa = '',
-    filtroLoja = '',
-    busca = '',
-    mostrarAtivos = true,
-    mostrarInativos = false,
-    ordenarColuna = null,
-    ordenarDirecao = null,
-  } = {}) {
-    const isVideo = isVideoCategory(category);
+  async fetchItems(category, options = {}) {
+    return catalogFetchService.fetchItems(category, options);
+  },
 
-    let colunas = 'id, titulo, preco, ativo, loja, observacao, caixa, ano, capa_url, condicoes';
-    if (!isVideo) colunas += ', artista';
-
-    let query = supabase.from(category).select(colunas, { count: 'exact' }).eq('deletado', false);
-
-    // Filtros de status (Ativo / Inativo)
-    if (mostrarAtivos && !mostrarInativos) query = query.eq('ativo', true);
-    else if (!mostrarAtivos && mostrarInativos) query = query.eq('ativo', false);
-    else if (!mostrarAtivos && !mostrarInativos) return { data: [], count: 0 };
-
-    // Filtros de caixa e loja
-    query = aplicarFiltroCaixaNaQuery(query, filtroCaixa);
-    if (filtroLoja) query = query.eq('loja', filtroLoja);
-
-    // Ordenação
-    if (ordenarColuna && ordenarDirecao) {
-      const crescente = ordenarDirecao === 'asc';
-      query = query.order(ordenarColuna, { ascending: crescente, nullsFirst: crescente });
-    } else {
-      if (category === 'discos') query = query.order('caixa');
-      if (!isVideo) query = query.order('artista');
-      query = query.order('titulo');
-    }
-
-    // Pré-filtro SQL no banco para busca
-    let tokensBusca = null;
-    if (busca) {
-      tokensBusca = extractSearchTokens(busca);
-      const { effectiveWords } = tokensBusca;
-
-      effectiveWords.forEach((palavra) => {
-        const padrao = accentInsensitivePattern(palavra);
-        // Um ano na busca ("roberto carlos 1980") também procura no ano de lançamento.
-        const noAno = ehAnoDaBusca(palavra) ? `,ano.imatch."${palavra}"` : '';
-        if (isVideo) {
-          query = noAno ? query.or(`titulo.imatch."${padrao}"${noAno}`) : query.filter('titulo', 'imatch', padrao);
-        } else {
-          query = query.or(`titulo.imatch."${padrao}",artista.imatch."${padrao}",caixa.imatch."${padrao}"${noAno}`);
-        }
-      });
-      query = query.limit(5000);
-    } else {
-      query = query.range((pagina - 1) * itensPorPagina, pagina * itensPorPagina - 1);
-    }
-
-    const { data: dadosBrutos, count, error } = await query;
-    if (error) throw error;
-
-    let itensFiltrados = dadosBrutos || [];
-
-    // Refinamento em memória sem acentos e ordenação por relevância
-    if (busca && tokensBusca) {
-      const { effectiveWords } = tokensBusca;
-
-      itensFiltrados = itensFiltrados.filter((item) => {
-        const tituloSemAcento = removeAcentos(item.titulo || '');
-        const artistaSemAcento = removeAcentos(item.artista || '');
-        const caixaSemAcento = removeAcentos(item.caixa || '');
-        const caixaSemEspaco = caixaSemAcento.replace(/\s+/g, '');
-
-        return effectiveWords.every((palavra) => {
-          const palavraSemEspaco = palavra.replace(/\s+/g, '');
-          if (bateAnoDoItem(palavra, item)) return true;
-          if (isVideo) {
-            return tituloSemAcento.includes(palavra);
-          }
-          return (
-            tituloSemAcento.includes(palavra) ||
-            artistaSemAcento.includes(palavra) ||
-            caixaSemAcento.includes(palavra) ||
-            (palavraSemEspaco && caixaSemEspaco.includes(palavraSemEspaco))
-          );
-        });
-      });
-
-      if (!ordenarColuna) {
-        const pontuar = createRelevanceScorer(tokensBusca, isVideo);
-        const pontuacoes = new Map(itensFiltrados.map((item) => [item, pontuar(item)]));
-        itensFiltrados.sort((itemA, itemB) => pontuacoes.get(itemB) - pontuacoes.get(itemA));
-      }
-    }
-
-    let itensPaginados = itensFiltrados;
-    if (busca) {
-      const indiceInicio = (pagina - 1) * itensPorPagina;
-      itensPaginados = itensFiltrados.slice(indiceInicio, indiceInicio + itensPorPagina);
-    }
-
-    return { data: itensPaginados, count: busca ? itensFiltrados.length : count };
+  invalidateOrderCache() {
+    catalogFetchService.invalidateOrderCache();
   },
 
   /**
@@ -228,7 +113,9 @@ export const itemService = {
    * Adiciona um novo item e invalida cache de caixas se aplicável
    */
   async addItem(category, insertData, movementPayload, observationPayload = null) {
-    return stockWriteService.addItem(category, insertData, movementPayload, observationPayload);
+    const result = await stockWriteService.addItem(category, insertData, movementPayload, observationPayload);
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 
   /**
@@ -246,25 +133,32 @@ export const itemService = {
     if (updateData.caixa !== undefined || updateData.loja !== undefined) {
       caixaService.invalidateCache();
     }
+    catalogFetchService.invalidateOrderCache();
     avisarVitrine({ category, ids: [id] });
   },
 
   async bulkUpdate(category, ids, updateData) {
-    return stockWriteService.bulkUpdate(category, ids, updateData);
+    const result = await stockWriteService.bulkUpdate(category, ids, updateData);
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 
   /**
    * Exclusão com registro automático de saída conforme Regra 1.2 (ativo gera saída, inativo não)
    */
   async deleteItemWithMovement(category, item, motivo = 'Saída (Excluído)') {
-    return stockWriteService.deleteItemWithMovement(category, item, motivo);
+    const result = await stockWriteService.deleteItemWithMovement(category, item, motivo);
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 
   /**
    * Exclusão em lote com registro de saída para os itens que eram ativos
    */
   async bulkDeleteWithMovement(category, itens, motivo = 'Saída em Lote') {
-    return stockWriteService.bulkDeleteWithMovement(category, itens, motivo);
+    const result = await stockWriteService.bulkDeleteWithMovement(category, itens, motivo);
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 
   /**
@@ -328,12 +222,14 @@ export const itemService = {
    * Promove disco reserva do Estoque Superior (Inativo) para o chão de loja (Ativo)
    */
   async promoteReplacement(category, replacementId, targetCaixa, targetLoja, movementPayload) {
-    return stockWriteService.promoteReplacement(
+    const result = await stockWriteService.promoteReplacement(
       category,
       replacementId,
       targetCaixa,
       targetLoja,
       movementPayload
     );
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 };

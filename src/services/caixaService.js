@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { compararItensPorCaixa } from '@/utils/caixaSort.mjs';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const STORAGE_PREFIX = 'freelancer_caixas_';
@@ -39,41 +40,29 @@ function formatAndSortCaixas(dadosBrutos = [], lojaAtiva = '') {
 
   // Incorpora caixas registradas no banco que ainda não estão no mapa
   dadosBrutos.forEach((item) => {
-    if (item && item.caixa) {
-      const chave = `${item.caixa}|${item.loja || ''}`;
+    const caixaLimpa = String(item?.caixa ?? '').trim();
+    if (caixaLimpa) {
+      const lojaLimpa = String(item?.loja ?? '').trim();
+      const chave = `${caixaLimpa}|${lojaLimpa}`;
       if (!mapaCaixas.has(chave)) {
-        const isNumeroPuro = !isNaN(Number(item.caixa)) && String(item.caixa).trim() !== '';
+        const isNumeroPuro = !isNaN(Number(caixaLimpa));
         const rotuloFormatado =
-          item.loja === 'Loja 1' && isNumeroPuro ? `Caixa ${item.caixa}` : item.caixa;
+          lojaLimpa === 'Loja 1' && isNumeroPuro ? `Caixa ${caixaLimpa}` : caixaLimpa;
 
         mapaCaixas.set(chave, {
-          caixa: item.caixa,
-          loja: item.loja || '',
+          caixa: caixaLimpa,
+          loja: lojaLimpa,
           label: rotuloFormatado,
         });
       }
     }
   });
 
-  // Ordenação inteligente: numéricos primeiro, depois alfanuméricos com natural sort
+  // Ordenação natural: por loja, caixas numéricas (1, 2, 10) e depois alfanuméricas
   return Array.from(mapaCaixas.values()).sort((a, b) => {
-    const valorNumericoA = Number(a.caixa);
-    const valorNumericoB = Number(b.caixa);
-
-    if (!isNaN(valorNumericoA) && !isNaN(valorNumericoB)) {
-      if (valorNumericoA === valorNumericoB) {
-        return a.loja.localeCompare(b.loja);
-      }
-      return valorNumericoA - valorNumericoB;
-    }
-
-    const comparacaoTexto = String(a.caixa).localeCompare(String(b.caixa), undefined, {
-      numeric: true,
-    });
-    if (comparacaoTexto === 0) {
-      return a.loja.localeCompare(b.loja);
-    }
-    return comparacaoTexto;
+    const cmpCaixa = compararItensPorCaixa(a, b, { isVideo: true });
+    if (cmpCaixa !== 0) return cmpCaixa;
+    return String(a.loja).localeCompare(String(b.loja));
   });
 }
 

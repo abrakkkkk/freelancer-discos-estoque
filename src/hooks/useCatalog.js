@@ -83,8 +83,9 @@ export function useCatalog(initialCategory = 'discos') {
 
   // Seletor "Ordenar" dos filtros: coluna e direção de uma vez (null volta à ordem padrão).
   const definirOrdenacao = (coluna, direcao) => {
-    setOrdenarColuna(coluna || null);
-    setOrdenarDirecao(coluna ? direcao : null);
+    const temOrdem = Boolean(coluna && direcao);
+    setOrdenarColuna(temOrdem ? coluna : null);
+    setOrdenarDirecao(temOrdem ? direcao : null);
     setPagina(1);
   };
 
@@ -136,10 +137,17 @@ export function useCatalog(initialCategory = 'discos') {
       setPagina(1);
       setFiltroCaixa('');
       setBusca('');
+      setOrdenarColuna(null);
+      setOrdenarDirecao(null);
     }
 
     setActiveTab(newTab);
   };
+
+  const refresh = useCallback(() => {
+    itemService.invalidateOrderCache?.();
+    return fetchCatalogItems();
+  }, [fetchCatalogItems]);
 
   return {
     activeTab,
@@ -164,7 +172,7 @@ export function useCatalog(initialCategory = 'discos') {
     definirOrdenacao,
     loading,
     error,
-    refresh: fetchCatalogItems,
+    refresh,
     setItens,
     setTotal
   };

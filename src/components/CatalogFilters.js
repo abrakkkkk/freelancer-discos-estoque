@@ -53,7 +53,6 @@ export default function CatalogFilters({
   ordenarDirecao,
   onOrdenacaoChange,
   isVideo = false,
-  isDiscos = false,
   localLabel = 'Localização',
 }) {
   const [aberto, setAberto] = useState(false);
@@ -61,14 +60,12 @@ export default function CatalogFilters({
     ? 'Ex: O Poderoso Chefão, Matrix...'
     : 'Ex: Beatles, Abbey Road, Roberto Carlos...';
 
-  const temBusca = Boolean(typeof busca === 'string' && busca.trim());
   const ordens = ORDENS.filter((o) => !(isVideo && o.soMusica));
   const colunaValidaParaAba = !(isVideo && ordenarColuna === 'artista') ? ordenarColuna : null;
   const valorOrdem = colunaValidaParaAba && ordenarDirecao ? `${colunaValidaParaAba}:${ordenarDirecao}` : '';
   const ordemDaTabela = valorOrdem && !ordens.some((o) => o.valor === valorOrdem);
   const labelOrdemTabela = ORDEM_DA_TABELA[valorOrdem] || valorOrdem;
   const labelOrdem = ordemDaTabela ? labelOrdemTabela : ordens.find((o) => o.valor === valorOrdem)?.label;
-  const labelOrdemPadrao = temBusca ? 'Padrão (Loja 1 → 2)' : isDiscos ? 'Padrão (Por caixa)' : 'Padrão';
 
   const caixaAtiva = caixas.find((c) => String(c.caixa) === String(filtroCaixa));
   const labelCaixa = caixaAtiva?.label || filtroCaixa;
@@ -188,7 +185,7 @@ export default function CatalogFilters({
               onOrdenacaoChange(coluna || null, direcao || null);
             }}
           >
-            <option value="">{labelOrdemPadrao}</option>
+            <option value="">Padrão</option>
             {ordens.map((o) => (
               <option key={o.valor} value={o.valor}>
                 {o.label}

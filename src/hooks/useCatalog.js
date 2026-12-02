@@ -52,6 +52,7 @@ export function useCatalog(initialCategory = 'discos') {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const requestIdRef = useRef(0);
+  const prevBuscaRef = useRef(busca);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -101,13 +102,21 @@ export function useCatalog(initialCategory = 'discos') {
   }, [activeTab, pagina, filtroCaixa, filtroLoja, busca, mostrarAtivos, mostrarInativos, ordenarColuna, ordenarDirecao]);
 
   useEffect(() => {
-    // Debounce for text search
-    const delay = setTimeout(() => {
-      fetchCatalogItems();
-    }, 300);
+    const buscaMudou = prevBuscaRef.current !== busca;
 
-    return () => clearTimeout(delay);
-  }, [fetchCatalogItems]);
+    // Aplica debounce apenas ao digitar busca; carga inicial, paginação, filtros e limpeza rodam na hora.
+    if (buscaMudou && typeof busca === 'string' && busca.trim()) {
+      const delay = setTimeout(() => {
+        prevBuscaRef.current = busca;
+        fetchCatalogItems();
+      }, 250);
+
+      return () => clearTimeout(delay);
+    }
+
+    prevBuscaRef.current = busca;
+    fetchCatalogItems();
+  }, [fetchCatalogItems, busca]);
 
   // Seletor "Ordenar" dos filtros: coluna e direção de uma vez (null volta à ordem padrão).
   const definirOrdenacao = (coluna, direcao) => {

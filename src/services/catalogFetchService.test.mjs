@@ -29,13 +29,20 @@ function createMockSupabase(tables) {
       rangeEnd: null,
       limitCount: null,
       countExact: false,
+      head: false,
     };
 
     const query = {
       select(cols, opts = {}) {
         state.columns = cols;
-        state.countExact = opts.count === 'exact';
-        selectCalls.push({ tableName, columns: cols });
+        state.countExact = opts?.count === 'exact';
+        state.head = Boolean(opts?.head);
+        selectCalls.push({
+          tableName,
+          columns: cols,
+          countExact: state.countExact,
+          head: state.head,
+        });
         return query;
       },
       eq(col, val) {
@@ -113,7 +120,7 @@ function createMockSupabase(tables) {
             }
           }
 
-          resolve({ data: rows, count: state.countExact ? total : null, error: null });
+          resolve({ data: state.head ? null : rows, count: state.countExact ? total : null, error: null });
         } catch (err) {
           if (reject) reject(err);
           else resolve({ data: null, count: null, error: err });
@@ -493,5 +500,109 @@ describe('catalogFetchService', () => {
 
     const lojaDesc = await service.fetchItems('discos', { ordenarColuna: 'loja', ordenarDirecao: 'desc' });
     assert.deepEqual(lojaDesc.data.map((d) => d.id), [1, 2, 3]);
+  });
+
+  it('caminho rápido por baldes carrega página 1 e 2 sem varrer o catálogo inteiro e respeita ordem exata', async () => {
+    const grandesDiscos = [];
+    // 25 caixas na Loja 1 com 100 discos cada (2500 itens) + item de Loja 2 com caixa "1" que não pode furar fila
+    let id = 1;
+    for (let cx = 25; cx >= 1; cx--) {
+      for (let i = 1; i <= 100; i++) {
+        grandesDiscos.push({
+          id: id++,
+          titulo: `Disco ${String(i).padStart(3, '0')}`,
+          artista: `Artista ${String(i).padStart(3, '0')}`,
+          loja: 'Loja 1',
+          caixa: String(cx),
+          preco: 50,
+          ativo: true,
+          deletado: false,
+        });
+      }
+    }
+    grandesDiscos.push({
+      id: id++,
+      titulo: 'Intruso Loja 2',
+      artista: 'AAA Intruso',
+      loja: 'Loja 2',
+      caixa: '1',
+      preco: 50,
+      ativo: true,
+      deletado: false,
+    });
+
+    const caixasDistintas = Array.from({ length: 25 }, (_, i) => ({
+      caixa: String(i + 1),
+      loja: 'Loja 1',
+    })).concat([{ caixa: '1', loja: 'Loja 2' }]);
+
+    const { from, selectCalls } = createMockSupabase({ discos: grandesDiscos });
+    const service = createCatalogFetchService({
+      from,
+      getDistinctCaixas: async () => caixasDistintas,
+    });
+
+    const p1 = await service.fetchItems('discos', { pagina: 1, itensPorPagina: 50 });
+    assert.equal(p1.count, 2501);
+    assert.equal(p1.data.length, 50);
+    assert.ok(p1.data.every((item) => item.loja === 'Loja 1' && item.caixa === '1'));
+    // Apenas 1 query head:true (contagem) + 1 query de balde (2 consultas em paralelo, em vez de 4+ varrendo tudo)
+    assert.equal(selectCalls.length, 2);
+    assert.equal(selectCalls.filter((c) => c.countExact).length, 1);
+
+    // Página 2 sai direto do cache de baldes (0 novas consultas)
+    const p2 = await service.fetchItems('discos', { pagina: 2, itensPorPagina: 50 });
+    assert.equal(p2.count, 2501);
+    assert.equal(p2.data.length, 50);
+    assert.ok(p2.data.every((item) => item.loja === 'Loja 1' && item.caixa === '1'));
+    assert.equal(selectCalls.length, 2);
+
+    // Página 3 (itens 101-150) já veio no lote inicial das Caixas 1 e 2 (0 novas consultas)
+    const p3 = await service.fetchItems('discos', { pagina: 3, itensPorPagina: 50 });
+    assert.equal(p3.data.length, 50);
+    assert.ok(p3.data.every((item) => item.loja === 'Loja 1' && item.caixa === '2'));
+    assert.equal(selectCalls.length, 2);
+
+    // Direção desc traz Caixa 1 da Loja 2 (ou última caixa) corretamente sem varrer tudo
+    const desc1 = await service.fetchItems('discos', {
+      pagina: 1,
+      itensPorPagina: 50,
+      ordenarColuna: 'caixa',
+      ordenarDirecao: 'desc',
+    });
+    assert.equal(desc1.count, 2501);
+    assert.equal(desc1.data[0].loja, 'Loja 2');
+    assert.equal(desc1.data[1].caixa, '25');
+  });
+
+  it('com filtroCaixa específico busca tudo em 1 única ida ao banco e chunks extras no fallback não repetem count exact', async () => {
+    const itens = [];
+    for (let i = 1; i <= 1200; i++) {
+      itens.push({
+        id: i,
+        titulo: `Album ${i}`,
+        artista: `Artista ${i}`,
+        loja: 'Loja 1',
+        caixa: i <= 60 ? '5' : String((i % 20) + 1),
+        preco: 40,
+        ativo: true,
+        deletado: false,
+      });
+    }
+
+    const { from, selectCalls } = createMockSupabase({ discos: itens });
+    const service = createCatalogFetchService({ from });
+
+    // Filtro de caixa específica: 1 única query (sem segunda viagem .in('id'))
+    const filtrada = await service.fetchItems('discos', { filtroCaixa: '5', pagina: 1, itensPorPagina: 50 });
+    assert.equal(filtrada.count, 117);
+    assert.equal(filtrada.data.length, 50);
+    assert.equal(selectCalls.length, 1);
+
+    // Fallback completo (>1000 itens sem getDistinctCaixas): count exact apenas na 1a fatia
+    selectCalls.length = 0;
+    const completa = await service.fetchItems('discos', { pagina: 1, itensPorPagina: 50 });
+    assert.equal(completa.count, 1200);
+    assert.equal(selectCalls.filter((c) => c.countExact).length, 1);
   });
 });

@@ -19,6 +19,7 @@ function avisarVitrine({ category, ids }) {
 
 const catalogFetchService = createCatalogFetchService({
   from: (table) => supabase.from(table),
+  getDistinctCaixas: (loja) => caixaService.getDistinctCaixasFast(loja),
 });
 
 const stockWriteService = createStockWriteService({

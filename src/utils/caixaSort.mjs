@@ -113,8 +113,8 @@ export function compararChavesCaixa(chaveA, chaveB, direcao = 'asc') {
     (chaveA.rankLoja - chaveB.rankLoja) ||
     (chaveA.grupo - chaveB.grupo) ||
     (chaveA.numero - chaveB.numero) ||
-    comparadorNatural.compare(chaveA.sufixo, chaveB.sufixo) ||
-    comparadorNatural.compare(chaveA.texto, chaveB.texto);
+    (chaveA.sufixo === chaveB.sufixo ? 0 : comparadorNatural.compare(chaveA.sufixo, chaveB.sufixo)) ||
+    (chaveA.texto === chaveB.texto ? 0 : comparadorNatural.compare(chaveA.texto, chaveB.texto));
 
   return direcao === 'desc' ? -cmp : cmp;
 }
@@ -123,16 +123,26 @@ function compararIds(idA, idB) {
   if (typeof idA === 'number' && typeof idB === 'number') {
     return idA - idB;
   }
-  return comparadorNatural.compare(String(idA ?? ''), String(idB ?? ''));
+  const sA = String(idA ?? '');
+  const sB = String(idB ?? '');
+  return sA === sB ? 0 : comparadorNatural.compare(sA, sB);
 }
 
 function compararDesempateItem(itemA, itemB, isVideo) {
   if (!isVideo) {
-    const cmpArtista = comparadorNatural.compare(itemA.artista || '', itemB.artista || '');
-    if (cmpArtista !== 0) return cmpArtista;
+    const aArt = itemA.artista || '';
+    const bArt = itemB.artista || '';
+    if (aArt !== bArt) {
+      const cmpArtista = comparadorNatural.compare(aArt, bArt);
+      if (cmpArtista !== 0) return cmpArtista;
+    }
   }
-  const cmpTitulo = comparadorNatural.compare(itemA.titulo || '', itemB.titulo || '');
-  if (cmpTitulo !== 0) return cmpTitulo;
+  const aTit = itemA.titulo || '';
+  const bTit = itemB.titulo || '';
+  if (aTit !== bTit) {
+    const cmpTitulo = comparadorNatural.compare(aTit, bTit);
+    if (cmpTitulo !== 0) return cmpTitulo;
+  }
   return compararIds(itemA.id, itemB.id);
 }
 

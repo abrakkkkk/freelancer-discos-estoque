@@ -95,6 +95,7 @@ function salvarNoSessionStorage(chave, dados) {
 
 export const caixaService = {
   _cacheEmMemoria: new Map(),
+  _inflightRpc: new Map(),
 
   /**
    * Retorna caixas padrão imediatamente de forma síncrona para renderização instantânea
@@ -110,36 +111,57 @@ export const caixaService = {
   },
 
   /**
-   * Busca caixas e localizações com estratégia de cache em 2 camadas (Memória + SessionStorage)
-   * e fallback otimizado via RPC ou paginação paralela no banco
+   * Versão leve para ordenação rápida do catálogo: usa apenas cache (0ms) ou RPC (~15ms),
+   * deduplicando chamadas simultâneas e sem disparar varredura completa das 4 tabelas.
    */
-  async getCaixas(loja = '') {
+  async getDistinctCaixasFast(loja = '') {
     const chaveCache = loja || 'TODAS';
 
-    // 1. Memória RAM da sessão (0ms)
     const cacheMemoria = this._cacheEmMemoria.get(chaveCache);
     if (cacheMemoria && Date.now() - cacheMemoria.timestamp < CACHE_TTL_MS) {
       return cacheMemoria.data;
     }
 
-    // 2. SessionStorage do navegador (0ms, persiste entre navegação de rotas)
     const cacheSessao = obterDoSessionStorage(chaveCache);
     if (cacheSessao) {
       this._cacheEmMemoria.set(chaveCache, { timestamp: Date.now(), data: cacheSessao });
       return cacheSessao;
     }
 
-    // 3. Consulta via RPC otimizada no Supabase (~15ms)
-    try {
-      const { data: dadosRpc, error: erroRpc } = await supabase.rpc('get_distinct_caixas', {
-        p_loja: loja || null,
-      });
+    const pendente = this._inflightRpc.get(chaveCache);
+    if (pendente) return pendente;
 
-      if (!erroRpc && Array.isArray(dadosRpc)) {
-        return this._salvarCache(chaveCache, formatAndSortCaixas(dadosRpc, loja));
+    const promessa = (async () => {
+      try {
+        const { data: dadosRpc, error: erroRpc } = await supabase.rpc('get_distinct_caixas', {
+          p_loja: loja || null,
+        });
+        if (!erroRpc && Array.isArray(dadosRpc)) {
+          return this._salvarCache(chaveCache, formatAndSortCaixas(dadosRpc, loja));
+        }
+      } catch {
+        // RPC indisponível: devolve null para o chamador usar o fallback
       }
-    } catch {
-      // RPC não disponível; segue para o fallback de varredura
+      return null;
+    })().finally(() => {
+      this._inflightRpc.delete(chaveCache);
+    });
+
+    this._inflightRpc.set(chaveCache, promessa);
+    return promessa;
+  },
+
+  /**
+   * Busca caixas e localizações com estratégia de cache em 2 camadas (Memória + SessionStorage)
+   * e fallback otimizado via RPC ou paginação paralela no banco
+   */
+  async getCaixas(loja = '') {
+    const chaveCache = loja || 'TODAS';
+
+    // 1-3. Memória RAM (0ms), SessionStorage (0ms) ou RPC otimizada (~15ms, deduplicada)
+    const resultadoRapido = await this.getDistinctCaixasFast(loja);
+    if (resultadoRapido) {
+      return resultadoRapido;
     }
 
     // 4. Fallback: Varredura paginada paralela em todas as tabelas de mídia

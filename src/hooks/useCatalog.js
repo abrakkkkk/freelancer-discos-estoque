@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { itemService } from '@/services/itemService';
 import { PAGINATION } from '@/constants/config';
+import { COLUNAS_ORDENACAO_PERMITIDAS, isVideoCategory } from '@/services/catalogFetchService.mjs';
 
 const getStorageItem = (key, defaultValue) => {
   if (typeof window === 'undefined') return defaultValue;
@@ -15,6 +16,17 @@ const getStorageItem = (key, defaultValue) => {
   return defaultValue;
 };
 
+const sanitizarOrdenacao = (coluna, direcao, tab) => {
+  const dirValida = direcao === 'asc' || direcao === 'desc' ? direcao : null;
+  if (!dirValida || typeof coluna !== 'string' || !COLUNAS_ORDENACAO_PERMITIDAS.has(coluna)) {
+    return { coluna: null, direcao: null };
+  }
+  if (isVideoCategory(tab) && coluna === 'artista') {
+    return { coluna: null, direcao: null };
+  }
+  return { coluna, direcao: dirValida };
+};
+
 export function useCatalog(initialCategory = 'discos') {
   const [activeTab, setActiveTab] = useState(() => getStorageItem('activeTab', initialCategory));
   const [itens, setItens] = useState([]);
@@ -25,10 +37,21 @@ export function useCatalog(initialCategory = 'discos') {
   const [busca, setBusca] = useState(() => getStorageItem('busca', ''));
   const [mostrarAtivos, setMostrarAtivos] = useState(() => getStorageItem('mostrarAtivos', true));
   const [mostrarInativos, setMostrarInativos] = useState(() => getStorageItem('mostrarInativos', false));
-  const [ordenarColuna, setOrdenarColuna] = useState(() => getStorageItem('ordenarColuna', null));
-  const [ordenarDirecao, setOrdenarDirecao] = useState(() => getStorageItem('ordenarDirecao', null));
+  const [ordenarColuna, setOrdenarColuna] = useState(() => {
+    const tab = getStorageItem('activeTab', initialCategory);
+    const col = getStorageItem('ordenarColuna', null);
+    const dir = getStorageItem('ordenarDirecao', null);
+    return sanitizarOrdenacao(col, dir, tab).coluna;
+  });
+  const [ordenarDirecao, setOrdenarDirecao] = useState(() => {
+    const tab = getStorageItem('activeTab', initialCategory);
+    const col = getStorageItem('ordenarColuna', null);
+    const dir = getStorageItem('ordenarDirecao', null);
+    return sanitizarOrdenacao(col, dir, tab).direcao;
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -45,6 +68,7 @@ export function useCatalog(initialCategory = 'discos') {
   }, [activeTab, pagina, filtroCaixa, filtroLoja, busca, mostrarAtivos, mostrarInativos, ordenarColuna, ordenarDirecao]);
 
   const fetchCatalogItems = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -59,16 +83,20 @@ export function useCatalog(initialCategory = 'discos') {
         ordenarColuna,
         ordenarDirecao
       });
+      if (requestId !== requestIdRef.current) return;
       setItens(data || []);
       setTotal(count || 0);
       setError(null);
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
       console.error("Erro ao buscar itens:", error);
       setItens([]);
       setTotal(0);
       setError('Não foi possível carregar o estoque. Verifique a conexão e tente novamente.');
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeTab, pagina, filtroCaixa, filtroLoja, busca, mostrarAtivos, mostrarInativos, ordenarColuna, ordenarDirecao]);
 
@@ -83,13 +111,15 @@ export function useCatalog(initialCategory = 'discos') {
 
   // Seletor "Ordenar" dos filtros: coluna e direção de uma vez (null volta à ordem padrão).
   const definirOrdenacao = (coluna, direcao) => {
-    const temOrdem = Boolean(coluna && direcao);
-    setOrdenarColuna(temOrdem ? coluna : null);
-    setOrdenarDirecao(temOrdem ? direcao : null);
+    const { coluna: colLimpa, direcao: dirLimpa } = sanitizarOrdenacao(coluna, direcao, activeTab);
+    setOrdenarColuna(colLimpa);
+    setOrdenarDirecao(dirLimpa);
     setPagina(1);
   };
 
   const toggleOrdenacao = (coluna) => {
+    if (!COLUNAS_ORDENACAO_PERMITIDAS.has(coluna)) return;
+    if (isVideoCategory(activeTab) && coluna === 'artista') return;
     if (ordenarColuna === coluna) {
       if (ordenarDirecao === 'asc') setOrdenarDirecao('desc');
       else {
@@ -121,11 +151,12 @@ export function useCatalog(initialCategory = 'discos') {
       // Restaura o estado anterior da nova aba se já tiver sido visitada
       const savedNewTab = tabMemory[newTab];
       if (savedNewTab) {
+        const ordemRestaurada = sanitizarOrdenacao(savedNewTab.ordenarColuna, savedNewTab.ordenarDirecao, newTab);
         setPagina(savedNewTab.pagina || 1);
         setFiltroCaixa(savedNewTab.filtroCaixa || '');
         setBusca(savedNewTab.busca || '');
-        setOrdenarColuna(savedNewTab.ordenarColuna || null);
-        setOrdenarDirecao(savedNewTab.ordenarDirecao || null);
+        setOrdenarColuna(ordemRestaurada.coluna);
+        setOrdenarDirecao(ordemRestaurada.direcao);
       } else {
         setPagina(1);
         setFiltroCaixa('');

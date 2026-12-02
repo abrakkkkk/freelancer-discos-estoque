@@ -267,4 +267,231 @@ describe('catalogFetchService', () => {
     assert.deepEqual(res, { data: [], count: 0 });
     assert.equal(selectCalls.length, 0);
   });
+
+  it('ao pesquisar artista sem ordenação explícita, traz Loja 1 primeiro e depois Loja 2 mesmo com relevância maior na Loja 2', async () => {
+    const discosArtista = [
+      // Loja 2 com título homônimo (relevância bruta mais alta)
+      { id: 1, titulo: 'Roberto Carlos', artista: 'Roberto Carlos', loja: 'Loja 2', caixa: 'Caixa 1B', preco: 90, ano: '1974', ativo: true, deletado: false },
+      { id: 2, titulo: 'Detalhes', artista: 'Roberto Carlos', loja: 'Loja 2', caixa: 'Caixa 10B', preco: 60, ano: '1971', ativo: true, deletado: false },
+      // Loja 1 com título diferente (relevância bruta menor que homônimo da Loja 2)
+      { id: 3, titulo: 'Detalhes', artista: 'Roberto Carlos', loja: 'Loja 1', caixa: '10', preco: 50, ano: '1971', ativo: true, deletado: false },
+      { id: 4, titulo: 'Emoções', artista: 'Roberto Carlos', loja: 'Loja 1', caixa: '2', preco: 40, ano: '1981', ativo: true, deletado: false },
+      { id: 5, titulo: 'Roberto Carlos', artista: 'Roberto Carlos', loja: 'Loja 1', caixa: '20', preco: 80, ano: '1976', ativo: true, deletado: false },
+      // Anexo deve vir depois da Loja 2
+      { id: 6, titulo: 'Roberto Carlos', artista: 'Roberto Carlos', loja: 'Anexo', caixa: 'Reserva', preco: 30, ano: '1970', ativo: true, deletado: false },
+    ];
+    const cdsArtista = [
+      { id: 10, titulo: 'Roberto Carlos', artista: 'Roberto Carlos', loja: 'Loja 2', caixa: 'Caixa 2B', preco: 25, ano: '1990', ativo: true, deletado: false },
+      { id: 11, titulo: 'Acústico', artista: 'Roberto Carlos', loja: 'Loja 1', caixa: '3', preco: 35, ano: '2001', ativo: true, deletado: false },
+    ];
+
+    const { from } = createMockSupabase({ discos: discosArtista, cds: cdsArtista });
+    const service = createCatalogFetchService({ from });
+
+    const resDiscos = await service.fetchItems('discos', { busca: 'Roberto Carlos' });
+    assert.equal(resDiscos.count, 6);
+    // Loja 1 primeiro: homônimo (id 5) por relevância, depois caixa 2 (id 4) antes de caixa 10 (id 3);
+    // depois Loja 2: homônimo (id 1), depois id 2; depois Anexo (id 6).
+    assert.deepEqual(resDiscos.data.map((d) => d.id), [5, 4, 3, 1, 2, 6]);
+
+    const resCds = await service.fetchItems('cds', { busca: 'Roberto Carlos' });
+    assert.deepEqual(resCds.data.map((d) => d.id), [11, 10]);
+  });
+
+  it('ao pesquisar artista X e selecionar Por Caixa ou qualquer outra ordenação/filtro, ordena corretamente sem erros e com paginação', async () => {
+    const discosBeatles = [
+      { id: 1, titulo: 'Abbey Road', artista: 'The Beatles', loja: 'Loja 1', caixa: '10', preco: 200, ano: '1969', ativo: true, deletado: false },
+      { id: 2, titulo: 'Help!', artista: 'The Beatles', loja: 'Loja 2', caixa: 'Caixa 2B', preco: 120, ano: '1965', ativo: true, deletado: false },
+      { id: 3, titulo: 'Revolver', artista: 'The Beatles', loja: 'Loja 1', caixa: '2', preco: null, ano: null, ativo: true, deletado: false },
+      { id: 4, titulo: 'Yellow Submarine', artista: 'The Beatles', loja: 'Loja 2', caixa: 'Caixa 10B', preco: 150, ano: '1969', ativo: true, deletado: false },
+      { id: 5, titulo: 'Let It Be', artista: 'The Beatles', loja: 'Anexo', caixa: 'Reserva', preco: 120, ano: '1970', ativo: true, deletado: false },
+      { id: 6, titulo: 'Rubber Soul', artista: 'The Beatles', loja: 'Loja 1', caixa: null, preco: 180, ano: '', ativo: true, deletado: false },
+      { id: 7, titulo: 'Dark Side', artista: 'Pink Floyd', loja: 'Loja 1', caixa: '1', preco: 100, ano: '1973', ativo: true, deletado: false },
+    ];
+    const { from } = createMockSupabase({ discos: discosBeatles });
+    const service = createCatalogFetchService({ from });
+
+    // Por caixa asc (Loja 1: 2, 10 -> Loja 2: 2B, 10B -> Anexo: Reserva -> sem caixa por último)
+    const porCaixaAsc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'caixa',
+      ordenarDirecao: 'asc',
+    });
+    assert.equal(porCaixaAsc.count, 6);
+    assert.deepEqual(porCaixaAsc.data.map((d) => d.id), [3, 1, 2, 4, 5, 6]);
+
+    // Por caixa desc (sem caixa continua por último!)
+    const porCaixaDesc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'caixa',
+      ordenarDirecao: 'desc',
+    });
+    assert.deepEqual(porCaixaDesc.data.map((d) => d.id), [5, 4, 2, 1, 3, 6]);
+
+    // Menor preço (null no fim; empate de R$ 120 desempata Loja 2 antes de Anexo)
+    const precoAsc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'preco',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(precoAsc.data.map((d) => d.id), [2, 5, 4, 6, 1, 3]);
+
+    // Maior preço (null no fim)
+    const precoDesc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'preco',
+      ordenarDirecao: 'desc',
+    });
+    assert.deepEqual(precoDesc.data.map((d) => d.id), [1, 6, 4, 2, 5, 3]);
+
+    // Mais antigos (ano asc: vazios e nulos no fim; empate 1969 desempata Loja 1 antes de Loja 2)
+    const anoAsc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'ano',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(anoAsc.data.map((d) => d.id), [2, 1, 4, 5, 3, 6]);
+
+    // Mais novos (ano desc: vazios e nulos no fim)
+    const anoDesc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'ano',
+      ordenarDirecao: 'desc',
+    });
+    assert.deepEqual(anoDesc.data.map((d) => d.id), [5, 1, 4, 2, 3, 6]);
+
+    // Título A-Z e Z-A com paginação
+    const tituloAscP1 = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'titulo',
+      ordenarDirecao: 'asc',
+      pagina: 1,
+      itensPorPagina: 3,
+    });
+    const tituloAscP2 = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'titulo',
+      ordenarDirecao: 'asc',
+      pagina: 2,
+      itensPorPagina: 3,
+    });
+    assert.deepEqual(
+      [...tituloAscP1.data, ...tituloAscP2.data].map((d) => d.id),
+      [1, 2, 5, 3, 6, 4],
+    );
+
+    const tituloDesc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'titulo',
+      ordenarDirecao: 'desc',
+    });
+    assert.deepEqual(tituloDesc.data.map((d) => d.id), [4, 6, 3, 5, 2, 1]);
+
+    // Artista A-Z (todos são "The Beatles" -> empate desempata por Loja 1 -> Loja 2 -> caixa)
+    const artistaAsc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'artista',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(artistaAsc.data.map((d) => d.id), [3, 1, 2, 4, 5, 6]);
+
+    // Loja 1-2 (Loja 1 -> Loja 2 -> Anexo, NÃO alfabético com Anexo primeiro!)
+    const lojaAsc = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      ordenarColuna: 'loja',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(lojaAsc.data.map((d) => d.id), [3, 1, 6, 2, 4, 5]);
+
+    // Busca + filtro de loja + ordenação por preço
+    const buscaComLoja = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      filtroLoja: 'Loja 2',
+      ordenarColuna: 'preco',
+      ordenarDirecao: 'desc',
+    });
+    assert.deepEqual(buscaComLoja.data.map((d) => d.id), [4, 2]);
+
+    // Busca + filtro de caixa numérica da Loja 1 (não deve trazer Caixa 2B da Loja 2!)
+    const buscaComCaixa = await service.fetchItems('discos', {
+      busca: 'Beatles',
+      filtroCaixa: '2',
+      ordenarColuna: 'titulo',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(buscaComCaixa.data.map((d) => d.id), [3]);
+  });
+
+  it('pagina corretamente buscas com mais de 1000 resultados sem truncar no limite de 1000 do PostgREST', async () => {
+    const muitos = [];
+    for (let i = 1; i <= 1050; i++) {
+      muitos.push({
+        id: i,
+        titulo: `Album ${i}`,
+        artista: 'Legião Urbana',
+        loja: i > 1045 ? 'Loja 1' : 'Loja 2',
+        caixa: i > 1045 ? String(i - 1045) : `Caixa ${i}B`,
+        preco: i,
+        ativo: true,
+        deletado: false,
+      });
+    }
+
+    const { from } = createMockSupabase({ discos: muitos });
+    const service = createCatalogFetchService({ from });
+
+    // Os 5 discos da Loja 1 têm IDs 1046..1050 (além da 1ª página de 1000 do Supabase!)
+    const res = await service.fetchItems('discos', {
+      busca: 'Legião Urbana',
+      pagina: 1,
+      itensPorPagina: 5,
+    });
+    assert.equal(res.count, 1050);
+    assert.deepEqual(res.data.map((d) => d.id), [1046, 1047, 1048, 1049, 1050]);
+  });
+
+  it('trata busca com apenas pontuação, coluna inválida e ordenação por artista em vídeos sem lançar erro', async () => {
+    const dvds = [
+      { id: 1, titulo: 'Zebra', loja: 'Loja 2', caixa: 'Caixa 2B', preco: 40, ativo: true, deletado: false },
+      { id: 2, titulo: 'Alien', loja: 'Loja 1', caixa: '1', preco: 20, ativo: true, deletado: false },
+    ];
+    const { from } = createMockSupabase({ discos: sampleDiscos, dvds });
+    const service = createCatalogFetchService({ from });
+
+    const pontuacao = await service.fetchItems('discos', { busca: '---' });
+    assert.deepEqual(pontuacao, { data: [], count: 0 });
+
+    const colunaInvalida = await service.fetchItems('discos', {
+      busca: 'Artista',
+      ordenarColuna: 'coluna_inexistente',
+      ordenarDirecao: 'asc',
+    });
+    assert.ok(colunaInvalida.count > 0);
+
+    const dvdArtista = await service.fetchItems('dvds', {
+      busca: 'a',
+      ordenarColuna: 'artista',
+      ordenarDirecao: 'asc',
+    });
+    assert.deepEqual(dvdArtista.data.map((d) => d.id), [2, 1]);
+  });
+
+  it('sem busca, ordenação por preço/ano mantém nulos por último e ordenação por loja respeita Loja 1 -> Loja 2 -> Anexo', async () => {
+    const itens = [
+      { id: 1, titulo: 'Sem Preco', artista: 'A', loja: 'Anexo', caixa: 'Reserva', preco: null, ano: null, ativo: true, deletado: false },
+      { id: 2, titulo: 'Caro', artista: 'B', loja: 'Loja 2', caixa: 'Caixa 1B', preco: 100, ano: '1980', ativo: true, deletado: false },
+      { id: 3, titulo: 'Barato', artista: 'C', loja: 'Loja 1', caixa: '1', preco: 20, ano: '1970', ativo: true, deletado: false },
+    ];
+    const { from } = createMockSupabase({ discos: itens });
+    const service = createCatalogFetchService({ from });
+
+    const precoAsc = await service.fetchItems('discos', { ordenarColuna: 'preco', ordenarDirecao: 'asc' });
+    assert.deepEqual(precoAsc.data.map((d) => d.id), [3, 2, 1]);
+
+    const lojaAsc = await service.fetchItems('discos', { ordenarColuna: 'loja', ordenarDirecao: 'asc' });
+    assert.deepEqual(lojaAsc.data.map((d) => d.id), [3, 2, 1]);
+
+    const lojaDesc = await service.fetchItems('discos', { ordenarColuna: 'loja', ordenarDirecao: 'desc' });
+    assert.deepEqual(lojaDesc.data.map((d) => d.id), [1, 2, 3]);
+  });
 });

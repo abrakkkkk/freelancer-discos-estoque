@@ -5,6 +5,8 @@ import {
   extrairChaveOrdemCaixa,
   compararItensPorCaixa,
   ordenarItensPorCaixa,
+  rankLoja,
+  rankLojaDoItem,
 } from './caixaSort.mjs';
 
 describe('caixaSort', () => {
@@ -114,5 +116,45 @@ describe('caixaSort', () => {
     assert.equal(chaveL1.rankLoja, 0);
     assert.equal(chaveL2.rankLoja, 1);
     assert.ok(compararItensPorCaixa({ id: 1, caixa: '5' }, { id: 2, caixa: 'Caixa 5B' }) < 0);
+  });
+
+  it('trata variações reais de prefixo/sufixo (Cx, Caixa -, nº, 01, 10-B) e placeholders de vazio (-/—)', () => {
+    const itens = [
+      { id: 1, loja: 'Loja 1', caixa: '—', artista: 'A', titulo: 'T' },
+      { id: 2, loja: 'Loja 1', caixa: 'Cx. 10', artista: 'A', titulo: 'T' },
+      { id: 3, loja: 'Loja 1', caixa: 'Caixa nº 2', artista: 'A', titulo: 'T' },
+      { id: 4, loja: 'Loja 1', caixa: '01', artista: 'A', titulo: 'T' },
+      { id: 5, loja: 'Loja 1', caixa: 'Caixa - 3', artista: 'A', titulo: 'T' },
+      { id: 6, loja: 'Loja 2', caixa: 'Caixa 10-B', artista: 'A', titulo: 'T' },
+      { id: 7, loja: 'Loja 2', caixa: 'Cx 2B', artista: 'A', titulo: 'T' },
+      { id: 8, loja: 'Loja 2', caixa: '-', artista: 'A', titulo: 'T' },
+    ];
+
+    const asc = ordenarItensPorCaixa(itens, { direcao: 'asc' });
+    assert.deepEqual(
+      asc.map((i) => i.id),
+      [4, 3, 5, 2, 7, 6, 1, 8],
+    );
+
+    const desc = ordenarItensPorCaixa(itens, { direcao: 'desc' });
+    assert.deepEqual(
+      desc.map((i) => i.id),
+      [6, 7, 2, 5, 3, 4, 1, 8],
+    );
+  });
+
+  it('normaliza prioridade de loja (Loja 1 -> Loja 2 -> outras -> vazia) independente de caixa/espaços', () => {
+    assert.equal(rankLoja('Loja 1'), 0);
+    assert.equal(rankLoja('  loja  1 '), 0);
+    assert.equal(rankLoja('LOJA1'), 0);
+    assert.equal(rankLoja('Loja 2'), 1);
+    assert.equal(rankLoja('loja 2'), 1);
+    assert.equal(rankLoja('Anexo'), 2);
+    assert.equal(rankLoja(''), 3);
+    assert.equal(rankLoja(null), 3);
+
+    assert.equal(rankLojaDoItem({ loja: '', caixa: '12' }), 0);
+    assert.equal(rankLojaDoItem({ loja: '', caixa: 'Caixa 12B' }), 1);
+    assert.equal(rankLojaDoItem({ loja: '', caixa: '' }), 3);
   });
 });

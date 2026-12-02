@@ -5,17 +5,22 @@ import { FiSearch, FiSliders, FiX } from 'react-icons/fi';
 import { IoCamera, IoClose } from 'react-icons/io5';
 import { STORE_OPTIONS } from '@/constants/config';
 
-// Mesmas ordens da vitrine. O valor junta coluna e direção ("preco:asc").
+// Opções do seletor "Ordenar". O valor junta coluna e direção ("preco:asc").
 const ORDENS = [
+  { valor: 'caixa:asc', label: 'Por caixa' },
   { valor: 'preco:asc', label: 'Menor preço' },
   { valor: 'preco:desc', label: 'Maior preço' },
   { valor: 'artista:asc', label: 'Artista A–Z', soMusica: true },
+  { valor: 'artista:desc', label: 'Artista Z–A', soMusica: true },
   { valor: 'titulo:asc', label: 'Título A–Z' },
+  { valor: 'titulo:desc', label: 'Título Z–A' },
+  { valor: 'ano:desc', label: 'Mais novos' },
+  { valor: 'ano:asc', label: 'Mais antigos' },
 ];
 
 // Ordem escolhida clicando no topo de uma coluna da tabela (computador).
 const ORDEM_DA_TABELA = {
-  'caixa:asc': 'Caixa 1–99',
+  'caixa:asc': 'Por caixa',
   'caixa:desc': 'Caixa 99–1',
   'artista:desc': 'Artista Z–A',
   'titulo:desc': 'Título Z–A',
@@ -56,11 +61,14 @@ export default function CatalogFilters({
     ? 'Ex: O Poderoso Chefão, Matrix...'
     : 'Ex: Beatles, Abbey Road, Roberto Carlos...';
 
+  const temBusca = Boolean(typeof busca === 'string' && busca.trim());
   const ordens = ORDENS.filter((o) => !(isVideo && o.soMusica));
-  const valorOrdem = ordenarColuna && ordenarDirecao ? `${ordenarColuna}:${ordenarDirecao}` : '';
+  const colunaValidaParaAba = !(isVideo && ordenarColuna === 'artista') ? ordenarColuna : null;
+  const valorOrdem = colunaValidaParaAba && ordenarDirecao ? `${colunaValidaParaAba}:${ordenarDirecao}` : '';
   const ordemDaTabela = valorOrdem && !ordens.some((o) => o.valor === valorOrdem);
   const labelOrdemTabela = ORDEM_DA_TABELA[valorOrdem] || valorOrdem;
   const labelOrdem = ordemDaTabela ? labelOrdemTabela : ordens.find((o) => o.valor === valorOrdem)?.label;
+  const labelOrdemPadrao = temBusca ? 'Padrão (Loja 1 → 2)' : isDiscos ? 'Padrão (Por caixa)' : 'Padrão';
 
   const caixaAtiva = caixas.find((c) => String(c.caixa) === String(filtroCaixa));
   const labelCaixa = caixaAtiva?.label || filtroCaixa;
@@ -180,7 +188,7 @@ export default function CatalogFilters({
               onOrdenacaoChange(coluna || null, direcao || null);
             }}
           >
-            <option value="">{isDiscos ? 'Por caixa' : 'Padrão'}</option>
+            <option value="">{labelOrdemPadrao}</option>
             {ordens.map((o) => (
               <option key={o.valor} value={o.valor}>
                 {o.label}

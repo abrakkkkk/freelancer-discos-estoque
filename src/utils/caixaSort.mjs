@@ -1,6 +1,10 @@
-const RE_CAIXA_NUMERICA = /^(?:caixa|c)?\s*(\d+)\s*([a-z]*)$/i;
-const RE_SUFIXO_B = /^(?:caixa|c)?\s*(\d+)\s*b$/i;
-const RE_NUMERO = /^(?:caixa|c)?\s*(\d+)$/i;
+const RE_CAIXA_NUMERICA =
+  /^(?:(?:caixa|cx\.?)(?:\s*(?:n[°º.]?|#|-))?\s*|c\s*)?(\d+)(?:\s*[-/]?\s*([a-z]{1,2}))?$/i;
+const RE_SUFIXO_B =
+  /^(?:(?:caixa|cx\.?)(?:\s*(?:n[°º.]?|#|-))?\s*|c\s*)?(\d+)\s*[-/]?\s*b$/i;
+const RE_NUMERO =
+  /^(?:(?:caixa|cx\.?)(?:\s*(?:n[°º.]?|#|-))?\s*|c\s*)?(\d+)$/i;
+const RE_CAIXA_VAZIA_PLACEHOLDER = /^[-—–]+$/;
 
 const comparadorNatural = new Intl.Collator('pt-BR', {
   sensitivity: 'base',
@@ -8,11 +12,34 @@ const comparadorNatural = new Intl.Collator('pt-BR', {
   ignorePunctuation: true,
 });
 
+/**
+ * Normaliza a prioridade da loja: Loja 1 (0) -> Loja 2 (1) -> outras lojas (2) -> vazia/nula (3).
+ */
+export function rankLoja(loja) {
+  const normalizada = String(loja ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normalizada === 'loja 1' || normalizada === 'loja1') return 0;
+  if (normalizada === 'loja 2' || normalizada === 'loja2') return 1;
+  if (normalizada) return 2;
+  return 3;
+}
+
+/**
+ * Infere a prioridade da loja do item (usando `loja` explícita e, quando ausente, o formato da caixa).
+ */
+export function rankLojaDoItem(item) {
+  const rankExplicito = rankLoja(item?.loja);
+  if (rankExplicito < 3) return rankExplicito;
+
+  const raw = String(item?.caixa ?? '').trim();
+  if (!raw || RE_CAIXA_VAZIA_PLACEHOLDER.test(raw)) return 3;
+  if (RE_SUFIXO_B.test(raw)) return 1;
+  if (RE_NUMERO.test(raw)) return 0;
+  return 2;
+}
+
 function rankLojaDaCaixa(loja, raw) {
-  const lojaNormalizada = String(loja ?? '').trim();
-  if (lojaNormalizada === 'Loja 1') return 0;
-  if (lojaNormalizada === 'Loja 2') return 1;
-  if (lojaNormalizada) return 2;
+  const rankExplicito = rankLoja(loja);
+  if (rankExplicito < 3) return rankExplicito;
   if (RE_SUFIXO_B.test(raw)) return 1;
   if (RE_NUMERO.test(raw)) return 0;
   return 2;
@@ -24,10 +51,10 @@ function rankLojaDaCaixa(loja, raw) {
  */
 export function extrairChaveOrdemCaixa(caixa, loja = '') {
   const raw = String(caixa ?? '').trim();
-  if (!raw) {
+  if (!raw || RE_CAIXA_VAZIA_PLACEHOLDER.test(raw)) {
     return {
       vazia: true,
-      rankLoja: 3,
+      rankLoja: rankLoja(loja),
       grupo: 2,
       numero: 0,
       sufixo: '',
@@ -35,13 +62,13 @@ export function extrairChaveOrdemCaixa(caixa, loja = '') {
     };
   }
 
-  const rankLoja = rankLojaDaCaixa(loja, raw);
+  const rankLojaValor = rankLojaDaCaixa(loja, raw);
   const matchNumerica = raw.match(RE_CAIXA_NUMERICA);
 
   if (matchNumerica) {
     const numero = Number.parseInt(matchNumerica[1], 10);
     let sufixo = (matchNumerica[2] || '').toLowerCase();
-    if (String(loja ?? '').trim() === 'Loja 2' && !sufixo) {
+    if (rankLoja(loja) === 1 && !sufixo) {
       sufixo = 'b';
     }
     const texto = sufixo === 'b'
@@ -52,7 +79,7 @@ export function extrairChaveOrdemCaixa(caixa, loja = '') {
 
     return {
       vazia: false,
-      rankLoja,
+      rankLoja: rankLojaValor,
       grupo: 0,
       numero,
       sufixo,
@@ -62,7 +89,7 @@ export function extrairChaveOrdemCaixa(caixa, loja = '') {
 
   return {
     vazia: false,
-    rankLoja,
+    rankLoja: rankLojaValor,
     grupo: 1,
     numero: 0,
     sufixo: '',
@@ -79,7 +106,7 @@ export function compararChavesCaixa(chaveA, chaveB, direcao = 'asc') {
     return chaveA.vazia ? 1 : -1;
   }
   if (chaveA.vazia && chaveB.vazia) {
-    return 0;
+    return chaveA.rankLoja - chaveB.rankLoja;
   }
 
   const cmp =

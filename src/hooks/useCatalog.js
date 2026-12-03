@@ -27,13 +27,15 @@ const sanitizarOrdenacao = (coluna, direcao, tab) => {
   return { coluna, direcao: dirValida };
 };
 
-export function useCatalog(initialCategory = 'discos') {
+export function useCatalog(initialCategory = 'discos', { initialLoja = null } = {}) {
   const [activeTab, setActiveTab] = useState(() => getStorageItem('activeTab', initialCategory));
   const [itens, setItens] = useState([]);
   const [total, setTotal] = useState(0);
   const [pagina, setPagina] = useState(() => getStorageItem('pagina', 1));
   const [filtroCaixa, setFiltroCaixa] = useState(() => getStorageItem('filtroCaixa', ''));
-  const [filtroLoja, setFiltroLoja] = useState(() => getStorageItem('filtroLoja', ''));
+  const [filtroLoja, setFiltroLoja] = useState(() =>
+    initialLoja ? initialLoja : getStorageItem('filtroLoja', '')
+  );
   const [busca, setBusca] = useState(() => getStorageItem('busca', ''));
   const [mostrarAtivos, setMostrarAtivos] = useState(() => getStorageItem('mostrarAtivos', true));
   const [mostrarInativos, setMostrarInativos] = useState(() => getStorageItem('mostrarInativos', false));

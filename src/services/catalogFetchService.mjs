@@ -292,6 +292,88 @@ function agruparBaldesDeCaixas(caixas = [], direcao = 'asc') {
     }));
 }
 
+function obterBaldeEspeculativoInicial(filtros, modoOrdem, direcao) {
+  const loja = filtros.filtroLoja;
+
+  if (modoOrdem === 'caixa') {
+    if (direcao !== 'asc') return null;
+    if (!loja || loja === 'Loja 1') {
+      const chave = extrairChaveOrdemCaixa('1', 'Loja 1');
+      return {
+        chave,
+        valores: expandirVariantesBalde(chave, ['1']),
+        filtroLojaExtra: null,
+      };
+    }
+    if (loja === 'Loja 2') {
+      const chave = extrairChaveOrdemCaixa('Caixa 1B', 'Loja 2');
+      return {
+        chave,
+        valores: expandirVariantesBalde(chave, ['Caixa 1B']),
+        filtroLojaExtra: null,
+      };
+    }
+    return null;
+  }
+
+  if (modoOrdem === 'loja') {
+    if (direcao === 'asc') {
+      if (!loja || loja === 'Loja 1') {
+        const chave = extrairChaveOrdemCaixa('1', 'Loja 1');
+        return {
+          chave,
+          valores: expandirVariantesBalde(chave, ['1']),
+          filtroLojaExtra: loja ? null : 'Loja 1',
+        };
+      }
+      if (loja === 'Loja 2') {
+        const chave = extrairChaveOrdemCaixa('Caixa 1B', 'Loja 2');
+        return {
+          chave,
+          valores: expandirVariantesBalde(chave, ['Caixa 1B']),
+          filtroLojaExtra: null,
+        };
+      }
+      return null;
+    }
+
+    if (direcao === 'desc') {
+      if (!loja || loja === 'Loja 2') {
+        const chave = extrairChaveOrdemCaixa('Caixa 1B', 'Loja 2');
+        return {
+          chave,
+          valores: expandirVariantesBalde(chave, ['Caixa 1B']),
+          filtroLojaExtra: loja ? null : 'Loja 2',
+        };
+      }
+      if (loja === 'Loja 1') {
+        const chave = extrairChaveOrdemCaixa('1', 'Loja 1');
+        return {
+          chave,
+          valores: expandirVariantesBalde(chave, ['1']),
+          filtroLojaExtra: null,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function baldeCobertoPorEspeculacao(balde, spec) {
+  if (!balde || !spec) return false;
+  if (
+    balde.chave.rankLoja !== spec.chave.rankLoja ||
+    balde.chave.grupo !== spec.chave.grupo ||
+    balde.chave.numero !== spec.chave.numero ||
+    balde.chave.sufixo !== spec.chave.sufixo
+  ) {
+    return false;
+  }
+  const setSpec = new Set(spec.valores);
+  return balde.valores.every((v) => setSpec.has(v));
+}
+
 /**
  * Cria o serviço de leitura/ordenação do catálogo com injeção da função `from`.
  */
@@ -320,6 +402,7 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
     category,
     colunas,
     filtros,
+    modoOrdem,
     direcao,
     isVideo,
     paginaAtual,
@@ -330,50 +413,60 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
 
     const indiceInicio = (paginaAtual - 1) * itensPorPagina;
     const alvoItens = indiceInicio + itensPorPagina;
-    if (alvoItens > FAST_CAIXA_WINDOW_MAX) return null;
+    const cacheKey = buildOrderCacheKey(category, filtros, modoOrdem, direcao);
+    const cached = !forceRefresh ? leadingCaixaCache.get(cacheKey) : null;
+    const cacheValido = Boolean(cached && cached.expiresAt > now());
 
-    const cacheKey = buildOrderCacheKey(category, filtros, 'caixa', direcao);
-    const cached = leadingCaixaCache.get(cacheKey);
-    if (
-      !forceRefresh &&
-      cached &&
-      cached.expiresAt > now() &&
-      (cached.completo || cached.itensOrdenados.length >= alvoItens)
-    ) {
+    if (cacheValido && (cached.completo || cached.itensOrdenados.length >= alvoItens)) {
       return {
         data: cached.itensOrdenados.slice(indiceInicio, indiceInicio + itensPorPagina),
         count: cached.totalCount,
       };
     }
 
-    let caixas = null;
-    try {
-      caixas = await getDistinctCaixas(filtros.filtroLoja);
-    } catch {
+    const podeContinuarIncremental = Boolean(
+      cacheValido &&
+      Array.isArray(cached.baldes) &&
+      cached.cursor < cached.baldes.length &&
+      (alvoItens - cached.itensOrdenados.length) <= FAST_CAIXA_WINDOW_MAX
+    );
+
+    if (!podeContinuarIncremental && alvoItens > FAST_CAIXA_WINDOW_MAX) {
       return null;
     }
 
-    if (!Array.isArray(caixas) || caixas.length === 0) return null;
-    const baldes = agruparBaldesDeCaixas(caixas, direcao);
-    if (baldes.length === 0) return null;
+    const direcaoBalde = modoOrdem === 'loja' ? 'asc' : direcao;
+    const ordenarLote = (itens) => (
+      modoOrdem === 'loja'
+        ? [...itens].sort((a, b) => compararItensPorColuna(a, b, { coluna: 'loja', direcao, isVideo }))
+        : ordenarItensPorCaixa(itens, { direcao, isVideo })
+    );
 
-    const buscarLoteBaldes = async (loteBaldes) => {
-      const valores = [...new Set(loteBaldes.flatMap((b) => b.valores))];
+    const buscarValoresBaldes = async (valores, filtroLojaExtra = null) => {
       if (valores.length === 0) return { data: [], error: null };
-      return aplicarFiltrosComuns(from(category).select(colunas), filtros)
+      const filtrosQuery = filtroLojaExtra
+        ? { ...filtros, filtroLoja: filtroLojaExtra }
+        : filtros;
+      return aplicarFiltrosComuns(from(category).select(colunas), filtrosQuery)
         .in('caixa', valores)
         .range(0, SUPABASE_PAGE_SIZE - 1);
     };
 
-    const filtrarItensDoLote = (dados, chaveInicio, chaveFim, idsVistos) => {
+    const buscarLoteBaldes = async (loteBaldes, filtroLojaExtra = null) => {
+      const valores = [...new Set(loteBaldes.flatMap((b) => b.valores))];
+      return buscarValoresBaldes(valores, filtroLojaExtra);
+    };
+
+    const filtrarItensDoLote = (dados, chaveInicio, chaveFim, idsVistos, rankLojaAlvo = null) => {
       const aceitos = [];
       for (const item of dados) {
         if (idsVistos.has(item.id)) continue;
+        if (rankLojaAlvo !== null && rankLoja(item?.loja) !== rankLojaAlvo) continue;
         const chaveItem = extrairChaveOrdemCaixa(item?.caixa, item?.loja);
         if (chaveItem.vazia) continue;
         if (
-          compararChavesCaixa(chaveItem, chaveInicio, direcao) >= 0 &&
-          compararChavesCaixa(chaveItem, chaveFim, direcao) <= 0
+          compararChavesCaixa(chaveItem, chaveInicio, direcaoBalde) >= 0 &&
+          compararChavesCaixa(chaveItem, chaveFim, direcaoBalde) <= 0
         ) {
           idsVistos.add(item.id);
           aceitos.push(item);
@@ -382,43 +475,187 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
       return aceitos;
     };
 
-    const promessaContagem = aplicarFiltrosComuns(
-      from(category).select('id', { count: 'exact', head: true }),
-      filtros
-    );
+    let baldes;
+    let totalCount;
+    let itensOrdenados;
+    let idsVistos;
+    let cursor;
+    let rankLojaAlvo = null;
+    let filtroLojaExtra = null;
 
-    const tamanhosLote = [paginaAtual === 1 ? 2 : 3, 4, 8];
-    const acumulados = [];
-    const idsVistos = new Set();
-    let cursor = 0;
-    let totalCount = null;
+    if (podeContinuarIncremental) {
+      baldes = cached.baldes;
+      totalCount = cached.totalCount;
+      itensOrdenados = [...cached.itensOrdenados];
+      idsVistos = new Set(cached.idsVistos);
+      cursor = cached.cursor;
+      rankLojaAlvo = cached.rankLojaAlvo ?? null;
+      filtroLojaExtra = cached.filtroLojaExtra ?? null;
+    } else {
+      const precisaChecarRank2 = modoOrdem === 'loja' && direcao === 'desc' && !filtros.filtroLoja;
+      if (precisaChecarRank2) {
+        const probe = from(category).select('id');
+        if (typeof probe?.not !== 'function' || typeof probe?.neq !== 'function') {
+          return null;
+        }
+      }
+
+      const spec = paginaAtual === 1 ? obterBaldeEspeculativoInicial(filtros, modoOrdem, direcao) : null;
+
+      const promessaCaixas = Promise.resolve()
+        .then(() => getDistinctCaixas(filtros.filtroLoja))
+        .catch(() => null);
+
+      const promessaContagem = aplicarFiltrosComuns(
+        from(category).select('id', { count: 'exact', head: true }),
+        filtros
+      );
+
+      const promessaEspeculativa = spec
+        ? buscarValoresBaldes(spec.valores, spec.filtroLojaExtra)
+        : Promise.resolve(null);
+
+      // Quando Ativos + Inativos estão marcados, busca também as caixas dos inativos em paralelo
+      // para garantir que nenhum balde exclusivamente inativo fique de fora.
+      const promessaCaixasInativos = filtros.mostrarAtivos && filtros.mostrarInativos
+        ? aplicarFiltrosComuns(
+            from(category).select('caixa, loja'),
+            { ...filtros, mostrarAtivos: false, mostrarInativos: true }
+          ).range(0, SUPABASE_PAGE_SIZE - 1)
+        : Promise.resolve(null);
+
+      const promessaRank2 = precisaChecarRank2
+        ? aplicarFiltrosComuns(from(category).select('id'), filtros)
+            .not('loja', 'in', '("Loja 1","Loja 2")')
+            .not('loja', 'is', null)
+            .neq('loja', '')
+            .limit(1)
+        : Promise.resolve(null);
+
+      const [caixasBase, resContagem, resEspeculativa, resInativos, resRank2] = await Promise.all([
+        promessaCaixas,
+        promessaContagem,
+        promessaEspeculativa,
+        promessaCaixasInativos,
+        promessaRank2,
+      ]);
+
+      if (resContagem.error) throw resContagem.error;
+      totalCount = resContagem.count ?? 0;
+
+      if (totalCount === 0) {
+        leadingCaixaCache.set(cacheKey, {
+          itensOrdenados: [],
+          totalCount: 0,
+          completo: true,
+          cursor: 0,
+          baldes: [],
+          idsVistos: new Set(),
+          rankLojaAlvo: null,
+          filtroLojaExtra: null,
+          expiresAt: now() + ORDER_CACHE_TTL_MS,
+        });
+        return { data: [], count: 0 };
+      }
+
+      if (!Array.isArray(caixasBase) || caixasBase.length === 0) return null;
+
+      let caixasCombinadas = caixasBase;
+      if (resInativos) {
+        if (resInativos.error) throw resInativos.error;
+        const dadosInativos = resInativos.data || [];
+        if (dadosInativos.length >= SUPABASE_PAGE_SIZE) return null;
+        if (dadosInativos.length > 0) {
+          caixasCombinadas = [...caixasBase, ...dadosInativos];
+        }
+      }
+
+      if (precisaChecarRank2) {
+        if (resRank2?.error || (resRank2?.data && resRank2.data.length > 0)) {
+          return null;
+        }
+        if (caixasCombinadas.some((c) => rankLoja(c?.loja) === 2)) {
+          return null;
+        }
+      }
+
+      const todosBaldes = agruparBaldesDeCaixas(caixasCombinadas, direcaoBalde);
+      if (todosBaldes.length === 0) return null;
+
+      if (modoOrdem === 'loja') {
+        if (filtros.filtroLoja) {
+          rankLojaAlvo = rankLoja(filtros.filtroLoja);
+          baldes = todosBaldes.filter((b) => b.chave.rankLoja === rankLojaAlvo);
+        } else if (direcao === 'asc') {
+          rankLojaAlvo = 0;
+          filtroLojaExtra = 'Loja 1';
+          baldes = todosBaldes.filter((b) => b.chave.rankLoja === 0);
+        } else {
+          rankLojaAlvo = 1;
+          filtroLojaExtra = 'Loja 2';
+          baldes = todosBaldes.filter((b) => b.chave.rankLoja === 1);
+        }
+        if (baldes.length === 0) return null;
+      } else {
+        baldes = todosBaldes;
+      }
+
+      itensOrdenados = [];
+      idsVistos = new Set();
+      cursor = 0;
+
+      if (
+        spec &&
+        resEspeculativa &&
+        !resEspeculativa.error &&
+        baldeCobertoPorEspeculacao(baldes[0], spec)
+      ) {
+        const dadosSpec = resEspeculativa.data || [];
+        if (dadosSpec.length < SUPABASE_PAGE_SIZE) {
+          const aceitos = filtrarItensDoLote(dadosSpec, baldes[0].chave, baldes[0].chave, idsVistos, rankLojaAlvo);
+          itensOrdenados.push(...ordenarLote(aceitos));
+          cursor = 1;
+
+          const completo = modoOrdem === 'caixa' && cursor >= baldes.length && itensOrdenados.length === totalCount;
+          if (itensOrdenados.length >= alvoItens || completo) {
+            leadingCaixaCache.set(cacheKey, {
+              itensOrdenados,
+              totalCount,
+              completo,
+              cursor,
+              baldes,
+              idsVistos,
+              rankLojaAlvo,
+              filtroLojaExtra,
+              expiresAt: now() + ORDER_CACHE_TTL_MS,
+            });
+            return {
+              data: itensOrdenados.slice(indiceInicio, indiceInicio + itensPorPagina),
+              count: totalCount,
+            };
+          }
+
+          if (totalCount <= SUPABASE_PAGE_SIZE) {
+            return null;
+          }
+        }
+      }
+    }
+
+    const faltam = alvoItens - itensOrdenados.length;
+    const primeiroTamanho =
+      baldes[cursor]?.chave?.grupo === 1
+        ? 2
+        : faltam <= itensPorPagina
+          ? 1
+          : 2;
+    const tamanhosLote = [primeiroTamanho, 3, 6];
 
     for (let tentativa = 0; tentativa < tamanhosLote.length && cursor < baldes.length; tentativa++) {
       let tamanho = Math.min(tamanhosLote[tentativa], baldes.length - cursor);
       let loteBaldes = baldes.slice(cursor, cursor + tamanho);
 
-      let resLote;
-      if (tentativa === 0) {
-        const [resContagem, resPrimeiroLote] = await Promise.all([
-          promessaContagem,
-          buscarLoteBaldes(loteBaldes),
-        ]);
-        if (resContagem.error) throw resContagem.error;
-        totalCount = resContagem.count ?? 0;
-        if (totalCount === 0) {
-          leadingCaixaCache.set(cacheKey, {
-            itensOrdenados: [],
-            totalCount: 0,
-            completo: true,
-            expiresAt: now() + ORDER_CACHE_TTL_MS,
-          });
-          return { data: [], count: 0 };
-        }
-        resLote = resPrimeiroLote;
-      } else {
-        resLote = await buscarLoteBaldes(loteBaldes);
-      }
-
+      const resLote = await buscarLoteBaldes(loteBaldes, filtroLojaExtra);
       if (resLote.error) throw resLote.error;
       let dadosLote = resLote.data || [];
 
@@ -426,7 +663,7 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
       if (dadosLote.length >= SUPABASE_PAGE_SIZE && tamanho > 1) {
         tamanho = 1;
         loteBaldes = baldes.slice(cursor, cursor + 1);
-        const resUnico = await buscarLoteBaldes(loteBaldes);
+        const resUnico = await buscarLoteBaldes(loteBaldes, filtroLojaExtra);
         if (resUnico.error) throw resUnico.error;
         dadosLote = resUnico.data || [];
       }
@@ -437,16 +674,23 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
 
       const chaveInicio = loteBaldes[0].chave;
       const chaveFim = loteBaldes[loteBaldes.length - 1].chave;
-      acumulados.push(...filtrarItensDoLote(dadosLote, chaveInicio, chaveFim, idsVistos));
+      const aceitos = filtrarItensDoLote(dadosLote, chaveInicio, chaveFim, idsVistos, rankLojaAlvo);
+      if (aceitos.length > 0) {
+        itensOrdenados.push(...ordenarLote(aceitos));
+      }
       cursor += tamanho;
 
-      const completo = cursor >= baldes.length && acumulados.length === totalCount;
-      if (acumulados.length >= alvoItens || completo) {
-        const itensOrdenados = ordenarItensPorCaixa(acumulados, { direcao, isVideo });
+      const completo = modoOrdem === 'caixa' && cursor >= baldes.length && itensOrdenados.length === totalCount;
+      if (itensOrdenados.length >= alvoItens || completo) {
         leadingCaixaCache.set(cacheKey, {
           itensOrdenados,
           totalCount,
           completo,
+          cursor,
+          baldes,
+          idsVistos,
+          rankLojaAlvo,
+          filtroLojaExtra,
           expiresAt: now() + ORDER_CACHE_TTL_MS,
         });
         return {
@@ -464,7 +708,27 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
     return null;
   }
 
-  async function fetchUnicoFiltroOrdenado(category, colunas, filtros, modoOrdem, direcao, isVideo, paginaAtual, itensPorPagina) {
+  async function fetchUnicoFiltroOrdenado(
+    category,
+    colunas,
+    filtros,
+    modoOrdem,
+    direcao,
+    isVideo,
+    paginaAtual,
+    itensPorPagina,
+    forceRefresh = false
+  ) {
+    const cacheKey = buildOrderCacheKey(category, filtros, modoOrdem, direcao);
+    const cached = !forceRefresh ? leadingCaixaCache.get(cacheKey) : null;
+    if (cached && cached.expiresAt > now() && cached.completo) {
+      const indiceInicio = (paginaAtual - 1) * itensPorPagina;
+      return {
+        data: cached.itensOrdenados.slice(indiceInicio, indiceInicio + itensPorPagina),
+        count: cached.totalCount,
+      };
+    }
+
     const consulta = (inicio) =>
       aplicarFiltrosComuns(
         from(category).select(colunas, inicio === 0 ? { count: 'exact' } : undefined),
@@ -492,6 +756,18 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
     const ordenados = modoOrdem === 'loja'
       ? [...linhas].sort((a, b) => compararItensPorColuna(a, b, { coluna: 'loja', direcao, isVideo }))
       : ordenarItensPorCaixa(linhas, { direcao, isVideo });
+
+    leadingCaixaCache.set(cacheKey, {
+      itensOrdenados: ordenados,
+      totalCount: ordenados.length,
+      completo: true,
+      cursor: 0,
+      baldes: null,
+      idsVistos: null,
+      rankLojaAlvo: null,
+      filtroLojaExtra: null,
+      expiresAt: now() + ORDER_CACHE_TTL_MS,
+    });
 
     const indiceInicio = (paginaAtual - 1) * itensPorPagina;
     return {
@@ -674,13 +950,35 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
       const cacheKey = buildOrderCacheKey(category, filtros, modoOrdem, direcao);
       const temIdsEmCache = !forceRefresh && ordemIdsCache.has(cacheKey) && ordemIdsCache.get(cacheKey).expiresAt > now();
 
-      // Caminho rápido 1: nas primeiras páginas "Por caixa" (sem filtro de caixa e sem inativos),
-      // busca apenas os primeiros baldes de caixa + contagem em 1 round-trip em vez de baixar o catálogo inteiro.
-      if (!temIdsEmCache && modoOrdem === 'caixa' && !filtros.filtroCaixa && !filtros.mostrarInativos) {
+      // Caminho rápido 1: conjuntos menores (filtro de caixa, somente inativos ou abas menores como CDs/DVDs/VHS)
+      // são buscados completos em 1 única ida ao banco e cacheados para paginação instantânea.
+      const usarBuscaUnica =
+        Boolean(filtros.filtroCaixa) ||
+        category !== 'discos' ||
+        (!filtros.mostrarAtivos && filtros.mostrarInativos);
+
+      if (!temIdsEmCache && usarBuscaUnica) {
+        return fetchUnicoFiltroOrdenado(
+          category,
+          colunas,
+          filtros,
+          modoOrdem,
+          direcao,
+          isVideo,
+          paginaAtual,
+          itensPorPagina,
+          forceRefresh
+        );
+      }
+
+      // Caminho rápido 2: em discos (ordenado por caixa ou por loja), busca apenas os baldes iniciais
+      // em paralelo com a contagem e estende o cursor incrementalmente ao avançar páginas.
+      if (!temIdsEmCache && !filtros.filtroCaixa) {
         const paginaRapida = await fetchPaginaPorCaixaRapida(
           category,
           colunas,
           filtros,
+          modoOrdem,
           direcao,
           isVideo,
           paginaAtual,
@@ -690,20 +988,6 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
         if (paginaRapida) {
           return paginaRapida;
         }
-      }
-
-      // Caminho rápido 2: com filtro de caixa específico, busca os itens completos em 1 única ida ao banco.
-      if (!temIdsEmCache && filtros.filtroCaixa) {
-        return fetchUnicoFiltroOrdenado(
-          category,
-          colunas,
-          filtros,
-          modoOrdem,
-          direcao,
-          isVideo,
-          paginaAtual,
-          itensPorPagina
-        );
       }
 
       const ids = await fetchIdsOrdenadosEmMemoria(category, filtros, modoOrdem, direcao, isVideo, forceRefresh);

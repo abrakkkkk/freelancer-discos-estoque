@@ -44,6 +44,13 @@ export default function AppShell({ children }) {
         if (refreshed?.session) session = refreshed.session;
       }
 
+      if (!active) return;
+      // O proxy.js já validou o cookie de sessão no servidor; com sessão local válida,
+      // libera o carregamento do catálogo sem bloquear na renovação do cookie em segundo plano.
+      if (session?.access_token) {
+        setAuthStatus('ready');
+      }
+
       let response = await establishProxySession(session.access_token).catch(() => null);
       if (!active) return;
 

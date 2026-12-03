@@ -128,6 +128,21 @@ export const caixaService = {
       return cacheSessao;
     }
 
+    // Se já temos 'TODAS' em cache (RAM ou sessionStorage), deriva a loja específica em 0ms sem nova RPC.
+    if (loja) {
+      const cacheTodasMemoria = this._cacheEmMemoria.get('TODAS');
+      const dadosTodas =
+        (cacheTodasMemoria && Date.now() - cacheTodasMemoria.timestamp < CACHE_TTL_MS
+          ? cacheTodasMemoria.data
+          : obterDoSessionStorage('TODAS'));
+      if (Array.isArray(dadosTodas)) {
+        const filtradas = dadosTodas.filter((item) => item?.loja === loja);
+        if (filtradas.length > 0) {
+          return this._salvarCache(chaveCache, filtradas);
+        }
+      }
+    }
+
     const pendente = this._inflightRpc.get(chaveCache);
     if (pendente) return pendente;
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { PiVinylRecord, PiDisc, PiFilmStrip, PiCassetteTape } from 'react-icons/pi';
 import { MdDownload } from 'react-icons/md';
@@ -31,8 +31,9 @@ export default function CatalogoClone() {
   const { registerUndo } = useUndo();
   const { adicionarTarefa, removerTarefa } = useReposicao();
 
-  const catalog = useCatalog(CATEGORY_IDS.DISCOS);
+  const catalog = useCatalog(CATEGORY_IDS.DISCOS, { initialLoja: activeStore });
   const { caixas } = useCaixas(catalog.filtroLoja || activeStore);
+  const prevActiveStoreRef = useRef(activeStore);
 
   // Estados locais da página
   const [exportando, setExportando] = useState(false);
@@ -65,8 +66,10 @@ export default function CatalogoClone() {
     setItensSelecionados([]);
   }, [catalog.activeTab]);
 
-  // Sincroniza filtro de loja global com o catálogo
+  // Sincroniza filtro de loja global apenas quando a loja ativa mudar após a montagem
   useEffect(() => {
+    if (prevActiveStoreRef.current === activeStore) return;
+    prevActiveStoreRef.current = activeStore;
     catalog.setFiltroLoja(activeStore);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStore]);

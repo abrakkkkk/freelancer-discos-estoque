@@ -557,11 +557,26 @@ describe('catalogFetchService', () => {
     assert.ok(p2.data.every((item) => item.loja === 'Loja 1' && item.caixa === '1'));
     assert.equal(selectCalls.length, 2);
 
-    // Página 3 (itens 101-150) já veio no lote inicial das Caixas 1 e 2 (0 novas consultas)
+    // Página 3 (itens 101-150) avança o cursor incrementalmente buscando apenas a Caixa 2 (sem nova contagem)
     const p3 = await service.fetchItems('discos', { pagina: 3, itensPorPagina: 50 });
     assert.equal(p3.data.length, 50);
     assert.ok(p3.data.every((item) => item.loja === 'Loja 1' && item.caixa === '2'));
-    assert.equal(selectCalls.length, 2);
+    assert.equal(selectCalls.length, 3);
+    assert.equal(selectCalls.filter((c) => c.countExact).length, 1);
+
+    // Página 4 (itens 151-200) sai direto do cache incremental da Caixa 2 (0 novas consultas)
+    const p4 = await service.fetchItems('discos', { pagina: 4, itensPorPagina: 50 });
+    assert.equal(p4.data.length, 50);
+    assert.ok(p4.data.every((item) => item.loja === 'Loja 1' && item.caixa === '2'));
+    assert.equal(selectCalls.length, 3);
+
+    // Página 6 (itens 251-300, além de 250) continua incrementalmente sem varrer as 2501 linhas
+    const p5 = await service.fetchItems('discos', { pagina: 5, itensPorPagina: 50 });
+    assert.ok(p5.data.every((item) => item.loja === 'Loja 1' && item.caixa === '3'));
+    const p6 = await service.fetchItems('discos', { pagina: 6, itensPorPagina: 50 });
+    assert.ok(p6.data.every((item) => item.loja === 'Loja 1' && item.caixa === '3'));
+    assert.equal(selectCalls.length, 4);
+    assert.equal(selectCalls.filter((c) => c.countExact).length, 1);
 
     // Direção desc traz Caixa 1 da Loja 2 (ou última caixa) corretamente sem varrer tudo
     const desc1 = await service.fetchItems('discos', {
@@ -573,6 +588,93 @@ describe('catalogFetchService', () => {
     assert.equal(desc1.count, 2501);
     assert.equal(desc1.data[0].loja, 'Loja 2');
     assert.equal(desc1.data[1].caixa, '25');
+  });
+
+  it('caminho rápido funciona para Ativos+Inativos, somente Inativos e ordenação por Loja sem varrer o catálogo', async () => {
+    const base = [];
+    let id = 1;
+    for (let cx = 1; cx <= 15; cx++) {
+      for (let i = 1; i <= 80; i++) {
+        base.push({
+          id: id++,
+          titulo: `Disco L1 ${cx}-${i}`,
+          artista: `Artista ${String(i).padStart(2, '0')}`,
+          loja: 'Loja 1',
+          caixa: String(cx),
+          preco: 40,
+          ativo: true,
+          deletado: false,
+        });
+      }
+    }
+    // Item inativo em uma caixa inicial exclusiva (Caixa 0) não listada no RPC ativo
+    base.push({
+      id: id++,
+      titulo: 'Reserva Especial',
+      artista: 'AAA Reserva',
+      loja: 'Loja 1',
+      caixa: '0',
+      preco: 90,
+      ativo: false,
+      deletado: false,
+    });
+    base.push({
+      id: id++,
+      titulo: 'Disco L2',
+      artista: 'Banda L2',
+      loja: 'Loja 2',
+      caixa: 'Caixa 1B',
+      preco: 50,
+      ativo: true,
+      deletado: false,
+    });
+
+    const caixasRpc = Array.from({ length: 15 }, (_, i) => ({
+      caixa: String(i + 1),
+      loja: 'Loja 1',
+    })).concat([{ caixa: 'Caixa 1B', loja: 'Loja 2' }]);
+
+    const { from, selectCalls } = createMockSupabase({ discos: base });
+    const service = createCatalogFetchService({
+      from,
+      getDistinctCaixas: async () => caixasRpc,
+    });
+
+    // Ativos + Inativos: deve detectar a Caixa 0 do inativo e colocá-lo em 1º lugar sem varrer todas as caixas
+    const ativosEInativos = await service.fetchItems('discos', {
+      pagina: 1,
+      itensPorPagina: 50,
+      mostrarAtivos: true,
+      mostrarInativos: true,
+    });
+    assert.equal(ativosEInativos.count, 1202);
+    assert.equal(ativosEInativos.data[0].caixa, '0');
+    assert.equal(ativosEInativos.data[0].ativo, false);
+    assert.equal(ativosEInativos.data[1].caixa, '1');
+
+    // Somente Inativos: 1 única query direta
+    selectCalls.length = 0;
+    const soInativos = await service.fetchItems('discos', {
+      pagina: 1,
+      itensPorPagina: 50,
+      mostrarAtivos: false,
+      mostrarInativos: true,
+    });
+    assert.equal(soInativos.count, 1);
+    assert.equal(soInativos.data[0].caixa, '0');
+    assert.equal(selectCalls.length, 1);
+
+    // Ordenação por Loja (asc): usa caminho rápido sem varrer o catálogo todo
+    selectCalls.length = 0;
+    const porLojaAsc = await service.fetchItems('discos', {
+      pagina: 1,
+      itensPorPagina: 50,
+      ordenarColuna: 'loja',
+      ordenarDirecao: 'asc',
+    });
+    assert.equal(porLojaAsc.count, 1201);
+    assert.ok(porLojaAsc.data.every((item) => item.loja === 'Loja 1' && item.caixa === '1'));
+    assert.equal(selectCalls.length, 2); // contagem + balde Loja 1 Caixa 1
   });
 
   it('com filtroCaixa específico busca tudo em 1 única ida ao banco e chunks extras no fallback não repetem count exact', async () => {

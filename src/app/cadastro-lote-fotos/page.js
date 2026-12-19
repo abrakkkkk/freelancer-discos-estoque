@@ -79,7 +79,7 @@ export default function CadastroLoteFotos() {
     let dataUrl = itemAlvo.dataUrl;
     if (!dataUrl && itemAlvo.file) {
       try {
-        const fotoPreparada = await prepararFoto(itemAlvo.file, 800, 160);
+        const fotoPreparada = await prepararFoto(itemAlvo.file, 1024, 160);
         dataUrl = fotoPreparada.dataUrl;
       } catch (e) {
         console.error('Erro ao regerar dataUrl para reprocessar:', e);
@@ -184,7 +184,7 @@ export default function CadastroLoteFotos() {
       }
 
       try {
-        const { dataUrl, thumbUrl, erro } = await prepararFoto(arquivo, 800, 160);
+        const { dataUrl, thumbUrl, erro } = await prepararFoto(arquivo, 1024, 160);
         if (erro || !dataUrl) {
           throw new Error(erro || 'Falha ao processar miniatura da foto');
         }

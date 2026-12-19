@@ -221,7 +221,7 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
     const cropW = manterQuadroCompleto ? srcW : cropSize;
     const cropH = manterQuadroCompleto ? srcH : cropSize;
 
-    const maxDimension = fotoPropria ? 1200 : manterQuadroCompleto ? 1024 : 768;
+    const maxDimension = fotoPropria ? 1200 : 1024;
     const scale = Math.min(1, maxDimension / Math.max(cropW, cropH));
     const targetWidth = Math.max(1, Math.round(cropW * scale));
     const targetHeight = Math.max(1, Math.round(cropH * scale));

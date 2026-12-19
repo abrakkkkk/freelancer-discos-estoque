@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { MdLayers } from "react-icons/md";
 import { FiSearch, FiCheck } from 'react-icons/fi';
-import { IoClose } from 'react-icons/io5';
+import { IoCamera, IoClose } from 'react-icons/io5';
 import { useCaixas } from '@/hooks/useCaixas';
 import { itemService } from '@/services/itemService';
 import { movimentacaoService } from '@/services/movimentacaoService';
@@ -17,6 +18,8 @@ import { useUndo } from '@/contexts/UndoContext';
 import SuccessModal from '@/components/SuccessModal';
 import { useStore } from '@/contexts/StoreContext';
 import { useTouchGuardTap } from '@/hooks/useTouchGuardTap';
+
+const CoverScannerModal = dynamic(() => import('@/components/CoverScannerModal'), { ssr: false });
 
 /**
  * Utilitários de persistência de sessão para o módulo de Lote
@@ -192,6 +195,7 @@ export default function AcoesEmLote() {
   const [confirmarExclusao, setConfirmarExclusao] = useState(false);
   const [confirmarExclusaoNaoSelecionados, setConfirmarExclusaoNaoSelecionados] = useState(false);
   const [successModalMessage, setSuccessModalMessage] = useState('');
+  const [isCoverScannerOpen, setIsCoverScannerOpen] = useState(false);
 
   const isVideo = activeTab === CATEGORY_IDS.DVDS || activeTab === CATEGORY_IDS.VHS;
 
@@ -325,8 +329,31 @@ export default function AcoesEmLote() {
     setActiveTab(novaCategoria);
     setMensagem(null);
     setBusca('');
+    setBuscaDebounced('');
     setCaixaSelecionada('');
     limparSelecao();
+  };
+
+  /**
+   * Preenche a busca do lote a partir da capa reconhecida pela câmera
+   */
+  const handleCoverRecognized = ({ artista, titulo, confianca }) => {
+    if (!artista && !titulo) return;
+    const baixaConfianca = String(confianca || '').toLowerCase() === 'baixa';
+    const isVarious = !artista || /^(various|v[aá]rios(\s+artistas)?|trilha\s+sonora)$/i.test(artista);
+
+    const queryBusca = (isVideo || isVarious)
+      ? (titulo || artista || '').trim()
+      : `${artista} ${titulo || ''}`.trim();
+
+    setBusca(queryBusca);
+    setBuscaDebounced(queryBusca);
+    setMensagem({
+      tipo: baixaConfianca ? 'error' : 'success',
+      texto: baixaConfianca
+        ? 'A identificação da capa ficou incerta. Revise os resultados antes de selecionar.'
+        : `Capa identificada: "${[artista, titulo].filter(Boolean).join(' - ')}". Selecione o item abaixo.`,
+    });
   };
 
   /**
@@ -560,6 +587,15 @@ export default function AcoesEmLote() {
                     </button>
                   )}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCoverScannerOpen(true)}
+                  className="catalog-camera-btn"
+                  title="Buscar item por foto da capa"
+                  aria-label="Buscar item por foto da capa"
+                >
+                  <IoCamera size={20} />
+                </button>
               </div>
             </div>
 
@@ -843,6 +879,13 @@ export default function AcoesEmLote() {
           isSubmitting={loading}
           onConfirm={excluirNaoSelecionados}
           onClose={() => setConfirmarExclusaoNaoSelecionados(false)}
+        />
+
+        <CoverScannerModal
+          isOpen={isCoverScannerOpen}
+          onClose={() => setIsCoverScannerOpen(false)}
+          onRecognized={handleCoverRecognized}
+          title="Buscar Item por Capa"
         />
       </div>
     </div>

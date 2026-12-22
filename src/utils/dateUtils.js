@@ -32,6 +32,21 @@ function getDateKeySaoPaulo(date) {
 }
 
 /**
+ * Formata um timestamp ISO completo em pt-BR no fuso America/Sao_Paulo (ex: "22/12/2026, 13:06:26").
+ * Trata corretamente strings com `Z`, `+00:00`, `-03:00` ou sem fuso.
+ */
+export function formatarDataHoraCompleta(dataIso) {
+  if (!dataIso) return '—';
+  try {
+    const dataObj = parseIsoTimestamp(dataIso);
+    if (!dataObj) return String(dataIso);
+    return dataObj.toLocaleString('pt-BR', { timeZone: TIMEZONE_SAO_PAULO });
+  } catch (_) {
+    return String(dataIso);
+  }
+}
+
+/**
  * Formata um timestamp ISO em formato relativo amigável em pt-BR (ex: "Hoje às 14:30", "Ontem às 09:15", "10/10/2026 • 11:20")
  */
 export function formatarDataHoraRelativa(dataIso, agora = new Date()) {

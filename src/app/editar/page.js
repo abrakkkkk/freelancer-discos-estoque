@@ -449,6 +449,7 @@ function EditarExcluirContent() {
       condicoes: item.condicoes || [],
     });
     setMensagem(null);
+    setNovaObservacao('');
     setTela('edicao');
     carregarObservacoes(item.id, item, categoriaAlvo);
 
@@ -472,6 +473,7 @@ function EditarExcluirContent() {
       setSelectedCover(null);
       setSeloPrensagem('');
       setAnoPrensagem('');
+      setNovaObservacao('');
       setTela('busca');
       resetDiscogs();
     }
@@ -518,16 +520,39 @@ function EditarExcluirContent() {
       payloadAtualizacao.artista = form.artista;
     }
 
+    const obsPendente = novaObservacao.trim();
+    const tagPrensagemAtual = tipo === CATEGORY_IDS.DISCOS
+      ? montarTagPrensagem(seloPrensagem, anoPrensagem)
+      : '';
+
     if (tipo === CATEGORY_IDS.DISCOS) {
-      const tagPrensagem = montarTagPrensagem(seloPrensagem, anoPrensagem);
       const { texto: observacaoExistente } = separarTagPrensagem(itemEditando?.observacao);
-      payloadAtualizacao.observacao = comporObservacao(tagPrensagem, observacaoExistente);
+      payloadAtualizacao.observacao = comporObservacao(tagPrensagemAtual, obsPendente || observacaoExistente);
+    } else if (obsPendente) {
+      payloadAtualizacao.observacao = obsPendente;
     }
 
     setIsSalvando(true);
     try {
       const snapshotAntes = JSON.parse(JSON.stringify(itemEditando));
       await itemService.updateItem(tipo, itemEditando.id, payloadAtualizacao);
+
+      if (obsPendente) {
+        const obsCriada = await movimentacaoService.addObservation(
+          tipo,
+          itemEditando.id,
+          obsPendente,
+          tagPrensagemAtual
+        );
+        const observationRecord = {
+          id: obsCriada.id,
+          observacao: obsPendente,
+          criado_em: new Date().toISOString(),
+        };
+        setObservacoes((prev) => [observationRecord, ...prev.filter((o) => !o.isLegacy)]);
+        setNovaObservacao('');
+      }
+
       const itemAtualizado = { ...itemEditando, ...payloadAtualizacao };
       setItemEditando(itemAtualizado);
       setSelectedCover(null);

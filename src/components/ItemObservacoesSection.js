@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { MdOutlineNotes } from 'react-icons/md';
+import { formatarDataHoraCompleta } from '@/utils/dateUtils';
 
 /**
  * Componente para exibição e histórico de observações cronológicas do item
@@ -35,7 +36,12 @@ export default function ItemObservacoesSection({
           placeholder="Digite uma nova observação..."
           value={novaObservacao}
           onChange={(e) => onNovaObservacaoChange(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && onAdicionarObservacao()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onAdicionarObservacao();
+            }
+          }}
         />
         <button
           className="btn btn-primary"
@@ -63,9 +69,7 @@ export default function ItemObservacoesSection({
             </thead>
             <tbody>
               {observacoes.map((obs) => {
-                const dataFormatada = new Date(
-                  obs.criado_em.endsWith('Z') ? obs.criado_em : obs.criado_em + 'Z'
-                ).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                const dataFormatada = formatarDataHoraCompleta(obs.criado_em);
 
                 return (
                   <tr key={obs.id}>

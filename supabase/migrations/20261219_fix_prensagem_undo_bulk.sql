@@ -107,12 +107,12 @@ begin
 end;
 $migration$;
 
--- Índices parciais/compostos para eliminar full scan em get_distinct_caixas, contagem de ativos,
--- listagem ordenada de /lote e paginação de movimentações.
-create index if not exists idx_discos_ativos_loja_caixa on public.discos (loja, caixa) where deletado = false and ativo = true;
-create index if not exists idx_cds_ativos_loja_caixa on public.cds (loja, caixa) where deletado = false and ativo = true;
-create index if not exists idx_dvds_ativos_loja_caixa on public.dvds (loja, caixa) where deletado = false and ativo = true;
-create index if not exists idx_vhs_ativos_loja_caixa on public.vhs (loja, caixa) where deletado = false and ativo = true;
+-- Índices compostos para eliminar full scan em get_distinct_caixas (inclusive com coalesce),
+-- contagem de ativos/inativos, listagem ordenada de /lote e paginação de movimentações.
+create index if not exists idx_discos_estoque_loja_caixa on public.discos (deletado, ativo, loja, caixa);
+create index if not exists idx_cds_estoque_loja_caixa on public.cds (deletado, ativo, loja, caixa);
+create index if not exists idx_dvds_estoque_loja_caixa on public.dvds (deletado, ativo, loja, caixa);
+create index if not exists idx_vhs_estoque_loja_caixa on public.vhs (deletado, ativo, loja, caixa);
 
 create index if not exists idx_discos_vivos_titulo_id on public.discos (titulo, id) where deletado = false;
 create index if not exists idx_cds_vivos_titulo_id on public.cds (titulo, id) where deletado = false;

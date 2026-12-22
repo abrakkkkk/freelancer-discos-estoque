@@ -133,4 +133,51 @@ describe('stock write service', () => {
     await assert.rejects(service.addItem('discos', { caixa: '4' }), databaseError);
     assert.equal(invalidationCount, 0);
   });
+
+  it('clears the reserve old box when the sold item had no box', async () => {
+    const { service, calls } = createTestService();
+
+    await service.promoteReplacement('discos', 19, '', 'Loja 1', {});
+
+    assert.deepEqual(calls[0][1].p_payload, { caixa: null, loja: 'Loja 1' });
+  });
+
+  it('restores items through the RPC, invalidates caches and notifies the storefront', async () => {
+    const notifications = [];
+    let invalidations = 0;
+    const calls = [];
+    const service = createStockWriteService({
+      rpc: async (...args) => {
+        calls.push(args);
+        return { data: { count: 2 }, error: null };
+      },
+      invalidateCache: () => { invalidations += 1; },
+      notifyChange: (change) => notifications.push(change),
+    });
+    const operations = [
+      { id: 5, patch: { deletado: false } },
+      { id: 6, patch: { deletado: false, preco: 80 } },
+    ];
+
+    await service.restoreItems('discos', operations);
+
+    assert.deepEqual(calls[0], ['stock_write_transaction', {
+      p_action: 'restore',
+      p_category: 'discos',
+      p_operations: operations,
+    }]);
+    assert.equal(invalidations, 1);
+    assert.deepEqual(notifications, [{ category: 'discos', ids: [5, 6] }]);
+  });
+
+  it('rejects a partial restore without notifying', async () => {
+    const notifications = [];
+    const service = createStockWriteService({
+      rpc: async () => ({ data: { count: 1 }, error: null }),
+      notifyChange: (change) => notifications.push(change),
+    });
+
+    await assert.rejects(service.restoreItems('cds', [{ id: 1, patch: {} }, { id: 2, patch: {} }]));
+    assert.deepEqual(notifications, []);
+  });
 });

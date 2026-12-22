@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { MdNotificationsNone, MdNotifications, MdCheckCircle, MdClose } from 'react-icons/md';
 import { useReposicao } from '@/contexts/ReposicaoContext';
+import { formatCaixa } from '@/utils/stringUtils';
 
 export default function ReposicaoBell({ compact = false }) {
   const { tarefas, totalPendentes, removerTarefa, executarReposicao, limparTodas } = useReposicao();
@@ -195,25 +196,47 @@ export default function ReposicaoBell({ compact = false }) {
               )}
             </div>
 
-            {totalPendentes > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              {totalPendentes > 0 && (
+                <button
+                  type="button"
+                  onClick={limparTodas}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--text-muted, #a1a1aa)',
+                    fontSize: '11.5px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    padding: '2px 6px',
+                    borderRadius: 'var(--radius-sm)',
+                    transition: 'color 0.15s ease',
+                  }}
+                >
+                  Limpar todas
+                </button>
+              )}
               <button
                 type="button"
-                onClick={limparTodas}
+                onClick={() => setIsOpen(false)}
+                aria-label="Fechar"
+                title="Fechar"
                 style={{
                   background: 'transparent',
                   border: 'none',
                   color: 'var(--text-muted, #a1a1aa)',
-                  fontSize: '11.5px',
-                  fontWeight: 500,
                   cursor: 'pointer',
-                  padding: '2px 6px',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                   borderRadius: 'var(--radius-sm)',
-                  transition: 'color 0.15s ease',
+                  touchAction: 'manipulation',
                 }}
               >
-                Limpar todas
+                <MdClose size={18} />
               </button>
-            )}
+            </div>
           </div>
 
           {/* Feedback de Ação */}
@@ -324,14 +347,14 @@ export default function ReposicaoBell({ compact = false }) {
                       <div>
                         Saída de:{' '}
                         <strong style={{ color: '#e4e4e7' }}>
-                          {t.itemSaida?.caixa ? `Caixa ${t.itemSaida.caixa}` : 'Ativo'}
+                          {t.itemSaida?.caixa ? formatCaixa(t.itemSaida.caixa, t.itemSaida.loja) : 'Ativo'}
                         </strong>
                         {t.itemSaida?.loja ? ` (${t.itemSaida.loja})` : ''}
                       </div>
                       <div>
                         Reserva em:{' '}
                         <strong style={{ color: 'var(--warning)' }}>
-                          {t.reserva?.caixa ? `Caixa ${t.reserva.caixa}` : 'Inativo'}
+                          {t.reserva?.caixa ? formatCaixa(t.reserva.caixa, t.reserva.loja) : 'Inativo'}
                         </strong>
                         {t.reserva?.loja ? ` (${t.reserva.loja})` : ''}
                       </div>
@@ -365,7 +388,7 @@ export default function ReposicaoBell({ compact = false }) {
                       <MdCheckCircle size={16} />
                       {isItemLoading
                         ? 'Repondo...'
-                        : `Repor na ${t.itemSaida?.caixa ? `Caixa ${t.itemSaida.caixa}` : 'Caixa'}`}
+                        : `Repor na ${t.itemSaida?.caixa ? formatCaixa(t.itemSaida.caixa, t.itemSaida.loja) : 'Caixa'}`}
                     </button>
                   </div>
                 );

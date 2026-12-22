@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import Sidebar from '@/components/Sidebar';
 import BottomNav from '@/components/BottomNav';
@@ -12,6 +12,8 @@ import UndoToast from '@/components/UndoToast';
 import LoginForm from '@/components/LoginForm';
 import { supabase } from '@/lib/supabase';
 
+const SESSION_SYNC_THROTTLE_MS = 60 * 1000;
+
 async function establishProxySession(accessToken) {
   return fetch('/api/auth/session', {
     method: 'POST',
@@ -22,34 +24,71 @@ async function establishProxySession(accessToken) {
 
 export default function AppShell({ children }) {
   const pathname = usePathname();
+  const isLoginRoute = pathname === '/login';
+  const pathnameRef = useRef(pathname);
+  const lastCookieSyncRef = useRef(0);
   const [authStatus, setAuthStatus] = useState('checking');
 
   useEffect(() => {
-    if (pathname === '/login') return undefined;
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    if (isLoginRoute) return undefined;
     let active = true;
 
-    const validateSession = async () => {
+    const redirectToLogin = async (withNext = true) => {
+      await supabase.auth.signOut().catch(() => {});
+      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      if (active) {
+        const currentPath = pathnameRef.current || '/';
+        const target = withNext
+          ? `/login?next=${encodeURIComponent(`${currentPath}${window.location.search}`)}`
+          : '/login';
+        window.location.replace(target);
+      }
+    };
+
+    const validateSession = async (forceCookieSync = false) => {
       let { data: { session } } = await supabase.auth.getSession();
       if (!active) return;
       if (!session) {
         await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
         if (active) {
-          window.location.replace(`/login?next=${encodeURIComponent(`${pathname}${window.location.search}`)}`);
+          const currentPath = pathnameRef.current || '/';
+          window.location.replace(`/login?next=${encodeURIComponent(`${currentPath}${window.location.search}`)}`);
         }
         return;
       }
 
-      if (session.expires_at && session.expires_at * 1000 - Date.now() < 60 * 1000) {
+      const nowMs = Date.now();
+      const isExpiring = session.expires_at && session.expires_at * 1000 - nowMs < 60 * 1000;
+      let isExpired = !session.access_token || (session.expires_at && session.expires_at * 1000 <= nowMs);
+      if (isExpiring) {
         const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: {} }));
-        if (refreshed?.session) session = refreshed.session;
+        if (refreshed?.session) {
+          session = refreshed.session;
+          isExpired = false;
+        } else if (isExpired) {
+          await redirectToLogin(true);
+          return;
+        }
       }
 
       if (!active) return;
-      // O proxy.js já validou o cookie de sessão no servidor; com sessão local válida,
-      // libera o carregamento do catálogo sem bloquear na renovação do cookie em segundo plano.
-      if (session?.access_token) {
-        setAuthStatus('ready');
+      if (!session?.access_token || isExpired) {
+        await redirectToLogin(true);
+        return;
       }
+
+      // O proxy.js já validou o cookie fd_session no servidor; com JWT local válido e não expirado,
+      // libera a renderização imediatamente enquanto renova/valida o cookie em segundo plano.
+      setAuthStatus('ready');
+
+      if (!forceCookieSync && Date.now() - lastCookieSyncRef.current < SESSION_SYNC_THROTTLE_MS) {
+        return;
+      }
+      lastCookieSyncRef.current = Date.now();
 
       let response = await establishProxySession(session.access_token).catch(() => null);
       if (!active) return;
@@ -64,13 +103,9 @@ export default function AppShell({ children }) {
 
       if (!active) return;
 
-      if (response?.status === 401) {
-        await supabase.auth.signOut().catch(() => {});
-        window.location.replace('/login');
-        return;
+      if (response?.status === 401 || response?.status === 403) {
+        await redirectToLogin(false);
       }
-
-      setAuthStatus('ready');
     };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
@@ -81,10 +116,10 @@ export default function AppShell({ children }) {
       }
     });
 
-    void validateSession();
-    const refreshTimer = window.setInterval(() => { void validateSession(); }, 10 * 60 * 1000);
+    void validateSession(true);
+    const refreshTimer = window.setInterval(() => { void validateSession(true); }, 10 * 60 * 1000);
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') void validateSession();
+      if (document.visibilityState === 'visible') void validateSession(false);
     };
     document.addEventListener('visibilitychange', refreshOnReturn);
 
@@ -94,9 +129,9 @@ export default function AppShell({ children }) {
       window.clearInterval(refreshTimer);
       document.removeEventListener('visibilitychange', refreshOnReturn);
     };
-  }, [pathname]);
+  }, [isLoginRoute]);
 
-  if (pathname === '/login') return <LoginForm />;
+  if (isLoginRoute) return <LoginForm />;
   if (authStatus !== 'ready') {
     return <main className="auth-loading" role="status" aria-live="polite">Validando acesso ao estoque…</main>;
   }

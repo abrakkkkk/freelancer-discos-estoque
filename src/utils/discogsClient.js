@@ -22,8 +22,11 @@ export async function fetchDiscogs({ q, catno, barcode }, signal) {
       const stored = sessionStorage.getItem(cacheKey);
       if (stored) {
         const parsed = JSON.parse(stored);
-        memoryCache.set(cacheKey, parsed);
-        return parsed;
+        if (parsed && !parsed.error && Array.isArray(parsed.results)) {
+          memoryCache.set(cacheKey, parsed);
+          return parsed;
+        }
+        sessionStorage.removeItem(cacheKey);
       }
     } catch (_) {}
   }
@@ -43,8 +46,8 @@ export async function fetchDiscogs({ q, catno, barcode }, signal) {
 
   const data = await res.json();
 
-  // Armazena no cache se retornou resultados
-  if (data?.results && Array.isArray(data.results)) {
+  // Armazena no cache somente quando a resposta foi ok e retornou resultados válidos
+  if (res.ok && data && !data.error && Array.isArray(data.results)) {
     if (memoryCache.size >= MAX_MEM_ENTRIES) {
       const firstKey = memoryCache.keys().next().value;
       memoryCache.delete(firstKey);

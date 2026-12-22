@@ -33,9 +33,14 @@ export default function ConfirmModal({
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
+        if (isSubmitting) return;
         e.preventDefault();
         onClose();
       } else if (e.key === 'Enter' && !isSubmitting) {
+        const active = document.activeElement;
+        if (active && active.closest('button, a, input, select, textarea, [role="button"]')) {
+          return;
+        }
         e.preventDefault();
         onConfirm();
       }

@@ -24,6 +24,11 @@ import { uploadCapaPropria } from '@/services/capaService';
 import { useStore } from '@/contexts/StoreContext';
 import { CATEGORY_IDS, STORE_OPTIONS, SEM_CAPA } from '@/constants/config';
 import { formatDiscogsQuery, normalizeCaixa } from '@/utils/stringUtils';
+import {
+  lerPrecoInteiro,
+  mensagemErroPreco,
+  normalizarPrecoNoBlur,
+} from '@/utils/priceInput.mjs';
 
 const BarcodeScannerModal = dynamic(() => import('@/components/BarcodeScannerModal'), { ssr: false });
 const OcrScannerModal = dynamic(() => import('@/components/OcrScannerModal'), { ssr: false });
@@ -42,12 +47,11 @@ const FORMULARIO_INICIAL = {
 };
 
 export default function AdicionarItem() {
-  useMobileLeaveConfirm();
-
   const [activeTab, setActiveTab] = useState(CATEGORY_IDS.DISCOS);
   const { activeStore } = useStore();
   const [customCaixaMode, setCustomCaixaMode] = useState(false);
   const [mensagem, setMensagem] = useState(null);
+  const [erroPreco, setErroPreco] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [selectedCover, setSelectedCover] = useState(null);
@@ -113,6 +117,26 @@ export default function AdicionarItem() {
 
   const { caixas } = useCaixas(form.loja || activeStore);
 
+  const isDirty = Boolean(
+    form.artista?.trim() ||
+    form.titulo?.trim() ||
+    form.ano?.trim() ||
+    form.caixa?.trim() ||
+    form.preco?.trim() ||
+    form.observacao?.trim() ||
+    (form.condicoes && form.condicoes.length > 0) ||
+    selectedCover ||
+    seloPrensagem?.trim() ||
+    anoPrensagem?.trim()
+  );
+  useMobileLeaveConfirm(isDirty);
+
+  useEffect(() => {
+    if (activeStore) {
+      setForm((prev) => (prev.loja === activeStore ? prev : { ...prev, loja: activeStore }));
+    }
+  }, [activeStore, setForm]);
+
   const isVideo = activeTab === CATEGORY_IDS.DVDS || activeTab === CATEGORY_IDS.VHS;
   const suportaDiscogs = activeTab === CATEGORY_IDS.DISCOS || activeTab === CATEGORY_IDS.CDS;
 
@@ -120,6 +144,7 @@ export default function AdicionarItem() {
     setPrensagemResetKey((key) => key + 1);
     setActiveTab(novaTab);
     setMensagem(null);
+    setErroPreco('');
     setForm({ ...FORMULARIO_INICIAL, loja: activeStore || '', ativo: true });
     setSelectedCover(null);
     setSeloPrensagem('');
@@ -133,7 +158,13 @@ export default function AdicionarItem() {
     if (!isVideo && !form.artista?.trim()) return 'Preencha o artista.';
     if (!form.titulo?.trim()) return 'O Título é obrigatório.';
     if (form.ativo !== false && !form.loja) return 'Selecione uma loja.';
-    if (!(getUnmaskedPreco() > 0)) return 'Informe o preço.';
+    const { preco, erro } = lerPrecoInteiro(form.preco);
+    if (erro) {
+      const msg = mensagemErroPreco(erro);
+      setErroPreco(msg);
+      return msg;
+    }
+    if (form.ativo !== false && !(preco > 0)) return 'Informe o preço para itens ativos.';
     return null;
   };
 
@@ -183,6 +214,9 @@ export default function AdicionarItem() {
 
     const termoBusca = formatDiscogsQuery(artistaNormalizado, titulo);
     const precoFormatado = preco ? formatarPreco(preco) : '';
+    if (precoFormatado && !lerPrecoInteiro(precoFormatado).erro) {
+      setErroPreco('');
+    }
 
     setForm((prev) => ({
       ...prev,
@@ -369,9 +403,10 @@ export default function AdicionarItem() {
       setForm({
         ...FORMULARIO_INICIAL,
         caixa: caixaFinal || form.caixa,
-        loja: form.loja,
+        loja: activeStore || form.loja || '',
         ativo: form.ativo !== false,
       });
+      setErroPreco('');
       setSeloPrensagem('');
       setAnoPrensagem('');
       setPrensagemResetKey((key) => key + 1);
@@ -676,8 +711,34 @@ export default function AdicionarItem() {
 
             <div className="form-row">
               <div className="form-group">
-                <label>Preço (R$) *</label>
-                <input name="preco" type="text" inputMode="decimal" value={form.preco} onChange={handleChange} aria-required="true" />
+                <label>Preço (R$) {form.ativo !== false ? '*' : '(Opcional)'}</label>
+                <input
+                  name="preco"
+                  type="text"
+                  inputMode="numeric"
+                  value={form.preco}
+                  onChange={(e) => {
+                    handleChange(e);
+                    if (erroPreco && !lerPrecoInteiro(e.target.value).erro) {
+                      setErroPreco('');
+                    }
+                  }}
+                  onBlur={() => {
+                    const { texto, erro } = normalizarPrecoNoBlur(form.preco);
+                    if (texto !== form.preco) {
+                      setForm((prev) => ({ ...prev, preco: texto }));
+                    }
+                    setErroPreco(mensagemErroPreco(erro));
+                  }}
+                  aria-required={form.ativo !== false}
+                  aria-invalid={erroPreco ? 'true' : undefined}
+                  placeholder="Ex: 50"
+                />
+                {erroPreco && (
+                  <span role="alert" style={{ color: 'var(--danger)', fontSize: '12px', display: 'block', marginTop: '4px' }}>
+                    {erroPreco}
+                  </span>
+                )}
               </div>
               <div
                 className="form-group"

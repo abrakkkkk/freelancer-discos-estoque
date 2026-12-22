@@ -1,5 +1,5 @@
 import { readAiImage } from '@/lib/ai-image';
-import { classifyAiError, extractGeminiText, geminiGenerateUrl, getGeminiKeys, parseModelJson } from '@/lib/gemini';
+import { buildAiRequestSignal, classifyAiError, extractGeminiText, geminiGenerateUrl, getGeminiKeys, parseModelJson } from '@/lib/gemini';
 
 const GEMINI_MODELS = [
   'gemini-3.8-flash',
@@ -52,7 +52,7 @@ Regras obrigatórias:
     let rawText = null;
     let lastError = null;
 
-    if (groqKey) {
+    if (groqKey && !request.signal?.aborted) {
       try {
         const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
@@ -81,7 +81,7 @@ Regras obrigatórias:
             max_tokens: 50,
             temperature: 0
           }),
-          signal: AbortSignal.timeout(GROQ_TIMEOUT_MS)
+          signal: buildAiRequestSignal(request.signal, GROQ_TIMEOUT_MS)
         });
 
         if (groqRes.ok) {
@@ -89,18 +89,30 @@ Regras obrigatórias:
           rawText = groqData.choices?.[0]?.message?.content?.trim();
         } else {
           const errData = await groqRes.json().catch(() => ({}));
-          lastError = errData?.error?.message || `Groq status ${groqRes.status}`;
-          console.warn('Groq OCR falhou, acionando fallback Gemini:', lastError);
+          const err = new Error(errData?.error?.message || `Groq status ${groqRes.status}`);
+          err.status = groqRes.status;
+          lastError = err;
+          console.warn('Groq OCR falhou, acionando fallback Gemini:', err.message);
         }
       } catch (errGroq) {
-        lastError = errGroq.message;
+        if (request.signal?.aborted) {
+          return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
+        }
+        lastError = errGroq;
         console.warn('Groq OCR indisponível, acionando fallback Gemini:', errGroq.message);
       }
+    }
+
+    if (request.signal?.aborted) {
+      return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
     }
 
     if (!rawText && geminiKeys.length > 0) {
       keysLoop: for (const key of geminiKeys) {
         for (const model of GEMINI_MODELS) {
+          if (request.signal?.aborted) {
+            return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
+          }
           try {
             const generationConfig = {
               responseMimeType: 'application/json',
@@ -133,22 +145,27 @@ Regras obrigatórias:
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload),
-              signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS)
+              signal: buildAiRequestSignal(request.signal, GEMINI_TIMEOUT_MS)
             });
 
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
               rawText = extractGeminiText(data);
               if (rawText) break keysLoop;
             } else {
-              lastError = data.error?.message || `Erro ${res.status}`;
-              console.warn(`Tentativa Gemini OCR com ${model} falhou (${res.status}): ${lastError}`);
-              if (![400, 404, 503].includes(res.status)) {
+              const err = new Error(data.error?.message || `Erro ${res.status}`);
+              err.status = res.status;
+              lastError = err;
+              console.warn(`Tentativa Gemini OCR com ${model} falhou (${res.status}): ${err.message}`);
+              if (res.status === 401 || res.status === 403) {
                 break;
               }
             }
           } catch (err) {
-            lastError = err.message;
+            if (request.signal?.aborted) {
+              return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
+            }
+            lastError = err;
             console.warn(`Tentativa Gemini OCR com ${model} disparou exceção: ${err.message}`);
           }
         }
@@ -158,16 +175,19 @@ Regras obrigatórias:
     if (!rawText) {
       const errorKind = classifyAiError(lastError);
 
-      let friendlyError = `Não foi possível ler o código com IA: ${lastError || 'Serviço indisponível'}`;
+      let friendlyError = `Não foi possível ler o código com IA: ${lastError?.message || 'Serviço indisponível'}`;
+      let statusCode = 502;
       if (errorKind === 'quota') {
         friendlyError = 'Limite temporário de requisições da IA atingido. Aguarde alguns instantes.';
+        statusCode = 429;
       } else if (errorKind === 'timeout') {
         friendlyError = 'Tempo limite de leitura esgotado. Tente aproximar a câmera da lombada.';
+        statusCode = 504;
       }
 
       return Response.json(
         { success: false, error: friendlyError },
-        { status: 502 }
+        { status: statusCode }
       );
     }
 

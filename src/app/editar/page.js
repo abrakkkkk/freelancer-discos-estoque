@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TbTools } from 'react-icons/tb';
@@ -32,7 +32,18 @@ import CondicaoSelector from '@/components/CondicaoSelector';
 import ItemObservacoesSection from '@/components/ItemObservacoesSection';
 
 import { CATEGORY_IDS, STORE_OPTIONS } from '@/constants/config';
-import { formatCaixa, cleanDiscogsString, normalizeCaixa, formatDiscogsQuery } from '@/utils/stringUtils';
+import { formatCaixa, normalizeCaixa, formatDiscogsQuery } from '@/utils/stringUtils';
+import {
+  formatarPrecoInteiro,
+  lerPrecoInteiro,
+  mensagemErroPreco,
+  normalizarPrecoNoBlur,
+} from '@/utils/priceInput.mjs';
+import {
+  comporObservacao,
+  montarTagPrensagem,
+  separarTagPrensagem,
+} from '@/utils/prensagemTag.mjs';
 
 const BarcodeScannerModal = dynamic(() => import('@/components/BarcodeScannerModal'), { ssr: false });
 const OcrScannerModal = dynamic(() => import('@/components/OcrScannerModal'), { ssr: false });
@@ -70,6 +81,13 @@ function EditarExcluirContent() {
   const [observacoes, setObservacoes] = useState([]);
   const [novaObservacao, setNovaObservacao] = useState('');
   const [loadingObs, setLoadingObs] = useState(false);
+
+  const [erroPreco, setErroPreco] = useState('');
+  const [isSalvando, setIsSalvando] = useState(false);
+  const [isExcluindo, setIsExcluindo] = useState(false);
+  const [scannerBuscaResultados, setScannerBuscaResultados] = useState([]);
+  const [scannerBuscaCodigo, setScannerBuscaCodigo] = useState('');
+  const jaBuscouRef = useRef(false);
 
   // Pré-carrega o leitor de código de barras
   useEffect(() => {
@@ -138,53 +156,71 @@ function EditarExcluirContent() {
   const temArtista = tipo !== CATEGORY_IDS.DVDS && tipo !== CATEGORY_IDS.VHS;
   const suportaDiscogs = tipo === CATEGORY_IDS.DISCOS || tipo === CATEGORY_IDS.CDS;
 
-  async function carregarItemPorId(id) {
+  async function carregarItemPorId(id, categoriaAlvo = tipo) {
     try {
-      const data = await itemService.getItemById(tipo, id);
+      const data = await itemService.getItemById(categoriaAlvo, id);
       if (data) {
         setResultados([data]);
-        abrirEdicao(data);
+        abrirEdicao(data, categoriaAlvo);
+      } else {
+        setMensagem({ tipo: 'error', texto: `Item #${id} não encontrado em ${categoriaAlvo}.` });
       }
     } catch (err) {
       console.error('Erro ao carregar item:', err);
+      setMensagem({
+        tipo: 'error',
+        texto: `Não foi possível carregar o item #${id}: ${err.message || 'erro desconhecido'}.`,
+      });
     }
   }
 
   useEffect(() => {
-    const urlTipo = searchParams.get('tipo');
-    if (urlTipo && urlTipo !== tipo) setTipo(urlTipo);
+    const paramTipo = searchParams.get('tipo');
+    const urlTipo = paramTipo || CATEGORY_IDS.DISCOS;
+    const idParam = searchParams.get('id');
+    if (paramTipo) {
+      setTipo(urlTipo);
+    }
+    if (idParam) {
+      const parsedId = parseInt(idParam, 10);
+      if (!Number.isNaN(parsedId)) {
+        carregarItemPorId(parsedId, urlTipo);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  useEffect(() => {
-    const id = searchParams.get('id');
-    if (id) carregarItemPorId(parseInt(id, 10));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
-
-  const buscar = async (termoParaBuscar = termo) => {
+  const buscar = async (
+    termoParaBuscar = termo,
+    incluirInativos = mostrarInativos,
+    { preservarMensagem = false } = {}
+  ) => {
     const termoLimpo = (typeof termoParaBuscar === 'string' ? termoParaBuscar : termo)?.trim();
     if (!termoLimpo) return;
+    jaBuscouRef.current = true;
     try {
       const { data } = await itemService.fetchItems(tipo, {
         busca: termoLimpo,
         mostrarAtivos: true,
-        mostrarInativos,
+        mostrarInativos: incluirInativos,
+        filtroLoja: activeStore,
       });
       setResultados(data || []);
-      setMensagem(null);
+      if (!preservarMensagem) {
+        setMensagem(null);
+      }
       setConfirmarExclusao(null);
     } catch (err) {
       console.error('Erro na busca de itens:', err);
+      setMensagem({ tipo: 'error', texto: `Erro ao buscar itens: ${err.message}` });
     }
   };
 
   const formatarMoeda = (valor) => {
-    if (valor == null) return '';
-    let str = typeof valor === 'number' ? Math.floor(valor).toString() : String(valor);
-    str = str.replace(/\D/g, '');
-    if (!str) return '';
-    return parseInt(str, 10).toString().replace(/(\d)(?=(\d{3})+(?!\d))/g, '$1.');
+    if (valor == null || valor === '') return '';
+    const { preco, erro } = lerPrecoInteiro(valor);
+    if (!erro) return preco === null ? '' : formatarPrecoInteiro(preco);
+    return String(valor).replace('.', ',');
   };
 
   const handleSelectDiscogsResult = (resultado) => {
@@ -216,6 +252,19 @@ function EditarExcluirContent() {
     setQueryDiscogs('');
   };
 
+  const aplicarResultadoScannerNaBusca = async (resultado, origemCodigo) => {
+    const parsed = parseDiscogsItem(resultado);
+    const termoFinal = parsed?.titulo || origemCodigo;
+    setScannerBuscaResultados([]);
+    setScannerBuscaCodigo('');
+    setTermo(termoFinal);
+    setMensagem({
+      tipo: 'success',
+      texto: `Buscando "${termoFinal}" no estoque (${resultado.title || origemCodigo}).`,
+    });
+    await buscar(termoFinal, mostrarInativos, { preservarMensagem: true });
+  };
+
   const handleBarcodeScan = async (codigoBarras) => {
     if (!codigoBarras) return;
 
@@ -234,23 +283,27 @@ function EditarExcluirContent() {
         onError: (msg) => setMensagem({ tipo: 'error', texto: msg }),
       });
     } else {
-      // Busca no acervo local: consulta o Discogs para obter o título ou pesquisa direto pelo código
-      try {
-        const itemInfo = await searchByBarcode(codigoBarras, {
-          onSingleResult: (res) => {
-            const parsed = parseDiscogsItem(res);
-            const termoFinal = parsed?.titulo || codigoBarras;
-            setTermo(termoFinal);
-            buscar(termoFinal);
-          },
+      const results = await searchByBarcode(codigoBarras, {
+        onSingleResult: () => {},
+      });
+      if (results.length === 1) {
+        await aplicarResultadoScannerNaBusca(results[0], codigoBarras);
+      } else if (results.length > 1) {
+        setScannerBuscaResultados(results);
+        setScannerBuscaCodigo(codigoBarras);
+        setMensagem({
+          tipo: 'success',
+          texto: `Código ${codigoBarras}: ${results.length} edições encontradas no Discogs. Selecione uma abaixo para buscar no estoque.`,
         });
-        if (!itemInfo) {
-          setTermo(codigoBarras);
-          buscar(codigoBarras);
-        }
-      } catch (_) {
+      } else {
+        setScannerBuscaResultados([]);
+        setScannerBuscaCodigo('');
         setTermo(codigoBarras);
-        buscar(codigoBarras);
+        setMensagem({
+          tipo: 'error',
+          texto: `Nenhum resultado no Discogs para "${codigoBarras}". Buscando o código no estoque...`,
+        });
+        await buscar(codigoBarras, mostrarInativos, { preservarMensagem: true });
       }
     }
   };
@@ -273,18 +326,27 @@ function EditarExcluirContent() {
         onError: (msg) => setMensagem({ tipo: 'error', texto: msg }),
       });
     } else {
-      try {
-        await searchByCatno(codigoTexto, {
-          onSingleResult: (res) => {
-            const parsed = parseDiscogsItem(res);
-            const termoFinal = parsed?.titulo || codigoTexto;
-            setTermo(termoFinal);
-            buscar(termoFinal);
-          },
+      const results = await searchByCatno(codigoTexto, {
+        onSingleResult: () => {},
+      });
+      if (results.length === 1) {
+        await aplicarResultadoScannerNaBusca(results[0], codigoTexto);
+      } else if (results.length > 1) {
+        setScannerBuscaResultados(results);
+        setScannerBuscaCodigo(codigoTexto);
+        setMensagem({
+          tipo: 'success',
+          texto: `Catálogo "${codigoTexto}": ${results.length} edições encontradas no Discogs. Selecione uma abaixo para buscar no estoque.`,
         });
-      } catch (_) {
+      } else {
+        setScannerBuscaResultados([]);
+        setScannerBuscaCodigo('');
         setTermo(codigoTexto);
-        buscar(codigoTexto);
+        setMensagem({
+          tipo: 'error',
+          texto: `Nenhum resultado no Discogs para "${codigoTexto}". Buscando o código no estoque...`,
+        });
+        await buscar(codigoTexto, mostrarInativos, { preservarMensagem: true });
       }
     }
   };
@@ -295,54 +357,81 @@ function EditarExcluirContent() {
     setMensagem({ tipo: 'success', texto: 'Foto da capa adicionada. Salve para gravar.' });
   };
 
-  const handleCoverRecognized = ({ artista, titulo, ano, preco, coverUrl, confianca }) => {
-    if (artista || titulo) {
-      const termoBusca = formatDiscogsQuery(artista, titulo);
-      const baixaConfianca = String(confianca || '').toLowerCase() === 'baixa';
-      setQueryDiscogs(termoBusca);
-      if (coverUrl) {
-        setSelectedCover({
-          thumb: coverUrl,
-          cover: coverUrl,
+  const handleCoverRecognized = async ({ artista, titulo, ano, preco, confianca }) => {
+    if (!artista && !titulo && !ano && !preco) return;
+    const baixaConfianca = String(confianca || '').toLowerCase() === 'baixa';
+
+    let artistaNormalizado = (artista || '').trim();
+    if (/^(v[aá]rios(\s+artistas)?|various(\s+artists)?|trilha\s+sonora(\s+original)?)$/i.test(artistaNormalizado)) {
+      artistaNormalizado = 'Various';
+    }
+
+    const termoBusca = formatDiscogsQuery(artistaNormalizado, titulo);
+    const precoFormatado = preco ? formatarMoeda(preco) : '';
+
+    if (precoFormatado && !lerPrecoInteiro(precoFormatado).erro) {
+      setErroPreco('');
+    }
+
+    setForm((prev) => ({
+      ...prev,
+      artista: artistaNormalizado || prev.artista,
+      titulo: titulo || prev.titulo,
+      ano: ano || prev.ano,
+      ...(precoFormatado ? { preco: precoFormatado } : {}),
+    }));
+
+    setQueryDiscogs(termoBusca);
+    setMensagem({
+      tipo: baixaConfianca ? 'error' : 'success',
+      texto: baixaConfianca
+        ? `A identificação da capa ficou incerta. Revise artista e título antes de buscar.${precoFormatado ? ` Preço reconhecido: R$ ${precoFormatado}.` : ''}`
+        : `Capa reconhecida: "${termoBusca}"${ano ? ` (${ano})` : ''}${precoFormatado ? ` • Preço: R$ ${precoFormatado}` : ''}. Buscando prensagens...`,
+    });
+
+    if (termoBusca && !baixaConfianca) {
+      if (tela === 'busca') {
+        setTermo(termoBusca);
+        await buscar(termoBusca, mostrarInativos, { preservarMensagem: true });
+      } else {
+        await searchByQuery(termoBusca, {
+          onResults: () => {
+            setMensagem({
+              tipo: 'success',
+              texto: `Capa reconhecida: "${termoBusca}"${precoFormatado ? ` • Preço: R$ ${precoFormatado}` : ''}. Selecione a prensagem correta abaixo ou confirme os dados.`,
+            });
+          },
+          onError: () => {
+            setMensagem({
+              tipo: 'success',
+              texto: `Capa reconhecida: "${termoBusca}"${precoFormatado ? ` • Preço: R$ ${precoFormatado}` : ''}. Nenhuma prensagem encontrada no Discogs; campos preenchidos.`,
+            });
+          },
         });
       }
-      const precoFormatado = preco ? formatarMoeda(preco) : '';
-      if (precoFormatado) {
-        setForm((prev) => ({
-          ...prev,
-          preco: precoFormatado,
-        }));
-      }
-      setMensagem({
-        tipo: baixaConfianca ? 'error' : 'success',
-        texto: baixaConfianca
-          ? 'A identificação da capa ficou incerta. Revise a busca antes de escolher uma prensagem.'
-          : `Capa reconhecida: "${termoBusca}"${precoFormatado ? ` • Preço: R$ ${precoFormatado}` : ''}. Selecione a prensagem correta abaixo ou confirme os dados.`,
-      });
-      if (!baixaConfianca) searchByQuery(termoBusca);
     }
   };
 
-  function abrirEdicao(item) {
+  function abrirEdicao(item, categoriaAlvo = tipo) {
     setItemEditando(item);
     setSelectedCover(null);
+    setErroPreco('');
 
     // Extrai selo e ano de prensagem caso já estejam na observação [Selo • Ano]
     let selo = '';
     let anoP = '';
-    if (item.observacao) {
-      const match = item.observacao.match(/^\[([^\]]+)\]/);
-      if (match) {
-        const parts = match[1].split('•').map((p) => p.trim());
-        if (parts.length === 2) {
+    const { tag } = separarTagPrensagem(item.observacao);
+    if (tag) {
+      const conteudo = tag.slice(1, -1);
+      const parts = conteudo.split('•').map((p) => p.trim());
+      if (parts.length === 2) {
+        selo = parts[0];
+        anoP = parts[1];
+      } else if (parts.length === 1) {
+        if (/^\d{4}$/.test(parts[0])) {
+          anoP = parts[0];
+        } else {
           selo = parts[0];
-          anoP = parts[1];
-        } else if (parts.length === 1) {
-          if (/^\d{4}$/.test(parts[0])) {
-            anoP = parts[0];
-          } else {
-            selo = parts[0];
-          }
         }
       }
     }
@@ -361,10 +450,10 @@ function EditarExcluirContent() {
     });
     setMensagem(null);
     setTela('edicao');
-    carregarObservacoes(item.id, item);
+    carregarObservacoes(item.id, item, categoriaAlvo);
 
     // Discos: pré-busca sugestões no Discogs
-    if (tipo === CATEGORY_IDS.DISCOS) {
+    if (categoriaAlvo === CATEGORY_IDS.DISCOS) {
       const termoBusca = formatDiscogsQuery(item.artista, item.titulo);
       if (termoBusca.trim()) {
         setQueryDiscogs(termoBusca);
@@ -389,13 +478,22 @@ function EditarExcluirContent() {
   };
 
   const salvar = async () => {
+    if (isSalvando) return;
     if (!form.titulo?.trim()) {
       return setMensagem({ tipo: 'error', texto: 'O Título é obrigatório.' });
     }
+    if (form.ativo !== false && !form.loja) {
+      return setMensagem({ tipo: 'error', texto: 'Selecione uma loja para itens ativos.' });
+    }
 
-    const precoSemMascara = getUnmaskedPreco();
-    if (!(precoSemMascara > 0)) {
-      return setMensagem({ tipo: 'error', texto: 'Informe o preço.' });
+    const { preco: precoSemMascara, erro: erroPrecoValidacao } = lerPrecoInteiro(form.preco);
+    if (erroPrecoValidacao) {
+      const textoErro = mensagemErroPreco(erroPrecoValidacao);
+      setErroPreco(textoErro);
+      return setMensagem({ tipo: 'error', texto: textoErro });
+    }
+    if (form.ativo !== false && !(precoSemMascara > 0)) {
+      return setMensagem({ tipo: 'error', texto: 'Informe o preço para itens ativos.' });
     }
 
     const caixaNormalizada = form.caixa?.trim()
@@ -407,7 +505,7 @@ function EditarExcluirContent() {
 
     const payloadAtualizacao = {
       titulo: form.titulo.trim(),
-      preco: precoSemMascara,
+      preco: precoSemMascara ?? 0,
       loja: form.loja || null,
       caixa: caixaNormalizada,
       ano: form.ano?.trim() || null,
@@ -421,23 +519,19 @@ function EditarExcluirContent() {
     }
 
     if (tipo === CATEGORY_IDS.DISCOS) {
-      const tagPrensagem = [seloPrensagem.trim(), anoPrensagem.trim()].filter(Boolean).join(' • ');
-      let observacaoExistente = itemEditando?.observacao || '';
-      if (observacaoExistente.startsWith('[')) {
-        observacaoExistente = observacaoExistente.replace(/^\[[^\]]+\]\s*/, '');
-      }
-      const observacaoFinal = tagPrensagem
-        ? `[${tagPrensagem}] ${observacaoExistente}`.trim()
-        : observacaoExistente;
-      payloadAtualizacao.observacao = observacaoFinal || null;
+      const tagPrensagem = montarTagPrensagem(seloPrensagem, anoPrensagem);
+      const { texto: observacaoExistente } = separarTagPrensagem(itemEditando?.observacao);
+      payloadAtualizacao.observacao = comporObservacao(tagPrensagem, observacaoExistente);
     }
 
+    setIsSalvando(true);
     try {
       const snapshotAntes = JSON.parse(JSON.stringify(itemEditando));
       await itemService.updateItem(tipo, itemEditando.id, payloadAtualizacao);
       const itemAtualizado = { ...itemEditando, ...payloadAtualizacao };
       setItemEditando(itemAtualizado);
       setSelectedCover(null);
+      setErroPreco('');
 
       // Sincronização de cache de capa
       if (suportaDiscogs) {
@@ -458,57 +552,62 @@ function EditarExcluirContent() {
               sessionStorage.setItem(`cover_${itemEditando.id}`, urlCapaEscolhida);
             } catch (_) {}
           }
+
+          try {
+            await fetch('/api/cover', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: itemEditando.id,
+                tipo: tipo,
+                artista: payloadAtualizacao.artista || '',
+                titulo: payloadAtualizacao.titulo || '',
+                ano: payloadAtualizacao.ano || '',
+                cover: urlCapaEscolhida,
+                thumb: urlCapaEscolhida,
+              }),
+            });
+          } catch (erroCapa) {
+            console.warn('Erro ao sincronizar capa no servidor:', erroCapa);
+          }
         } else {
           clearAlbumCoverCache(`${tipo}_${itemEditando.id}`);
           clearAlbumCoverCache(itemEditando.id);
           if (typeof window !== 'undefined') {
             try {
-              const prefixoTipo = `cover_${tipo}_${itemEditando.id}`;
-              const prefixoLegado = `cover_${itemEditando.id}`;
+              const exactKeys = new Set([`cover_${itemEditando.id}`, `cover_${tipo}_${itemEditando.id}`]);
+              const prefixoTipo = `cover_${tipo}_${itemEditando.id}_`;
+              const prefixoLegado = `cover_${itemEditando.id}_`;
               Object.keys(sessionStorage).forEach((k) => {
-                if (k.startsWith(prefixoTipo) || k.startsWith(prefixoLegado) || k.includes(String(itemEditando.id))) {
+                if (exactKeys.has(k) || k.startsWith(prefixoTipo) || k.startsWith(prefixoLegado)) {
                   sessionStorage.removeItem(k);
                 }
               });
             } catch (_) {}
           }
         }
-
-        try {
-          await fetch('/api/cover', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: itemEditando.id,
-              tipo: tipo,
-              artista: payloadAtualizacao.artista || '',
-              titulo: payloadAtualizacao.titulo || '',
-              ano: payloadAtualizacao.ano || '',
-              cover: urlCapaEscolhida || null,
-              thumb: urlCapaEscolhida || null,
-            }),
-          });
-        } catch (erroCapa) {
-          console.warn('Erro ao sincronizar capa no servidor:', erroCapa);
-        }
       }
 
       setMensagem({ tipo: 'success', texto: `${tipoNome} atualizado com sucesso!` });
       setResultados((prev) => prev.map((d) => (d.id === itemEditando.id ? itemAtualizado : d)));
       registerUndo(tipo, [snapshotAntes], () => {
-        carregarItemPorId(itemEditando.id);
+        carregarItemPorId(itemEditando.id, tipo);
         buscar();
       });
     } catch (err) {
       setMensagem({ tipo: 'error', texto: err.message });
+    } finally {
+      setIsSalvando(false);
     }
   };
 
   const excluir = async (id) => {
+    setIsExcluindo(true);
     try {
       const itemParaExcluir = resultados.find((d) => d.id === id) || itemEditando;
       const snapshotAntes = JSON.parse(JSON.stringify(itemParaExcluir));
       const isAtivo = itemParaExcluir?.ativo !== false;
+      const reposicaoTaskIds = [];
 
       await itemService.deleteItemWithMovement(tipo, itemParaExcluir, 'Saída (Excluído via Edição)');
 
@@ -529,6 +628,7 @@ function EditarExcluirContent() {
               totalReservas: reposicoes.length,
               categoria: tipo,
             });
+            reposicaoTaskIds.push(`${tipo}_${reposicoes[0].id}`);
           }
         } catch (e) {
           console.warn('Erro ao buscar reposições após exclusão:', e);
@@ -551,36 +651,62 @@ function EditarExcluirContent() {
             ),
           }]
         : [];
-      registerUndo(tipo, [snapshotAntes], () => {
-        if (itemEditando && itemEditando.id === id) {
-          carregarItemPorId(id);
-        }
-        buscar();
-      }, undoMovements);
+      registerUndo(
+        tipo,
+        [snapshotAntes],
+        () => {
+          if (itemEditando && itemEditando.id === id) {
+            carregarItemPorId(id, tipo);
+          }
+          buscar();
+        },
+        undoMovements,
+        reposicaoTaskIds.length > 0 ? { reposicaoTaskIds } : undefined
+      );
+      return true;
     } catch (err) {
+      setConfirmarExclusao(null);
       setMensagem({ tipo: 'error', texto: err.message });
+      return false;
+    } finally {
+      setIsExcluindo(false);
     }
   };
 
-  const getCampoIdObservacao = () =>
-    tipo === 'discos' ? 'disco_id' : tipo === 'dvds' ? 'dvd_id' : tipo === 'cds' ? 'cd_id' : 'vhs_id';
+  const getCampoIdObservacao = (categoriaAlvo = tipo) =>
+    categoriaAlvo === 'discos'
+      ? 'disco_id'
+      : categoriaAlvo === 'dvds'
+      ? 'dvd_id'
+      : categoriaAlvo === 'cds'
+      ? 'cd_id'
+      : 'vhs_id';
 
-  const carregarObservacoes = async (id, itemFallback) => {
+  const getTagPrensagemAtual = () => {
+    if (tipo !== CATEGORY_IDS.DISCOS) return '';
+    return (
+      montarTagPrensagem(seloPrensagem, anoPrensagem) ||
+      separarTagPrensagem(itemEditando?.observacao).tag
+    );
+  };
+
+  const carregarObservacoes = async (id, itemFallback, categoriaAlvo = tipo) => {
     setLoadingObs(true);
     try {
       const { data } = await supabase
         .from('observacoes_disco')
         .select('*')
-        .eq(getCampoIdObservacao(), id)
+        .eq(getCampoIdObservacao(categoriaAlvo), id)
         .order('criado_em', { ascending: false });
 
       let lista = data || [];
       const itemAlvo = itemFallback || itemEditando;
-      if (lista.length === 0 && itemAlvo?.observacao) {
+      const { texto: textoSemTag } = separarTagPrensagem(itemAlvo?.observacao);
+      if (lista.length === 0 && textoSemTag) {
         lista = [
           {
             id: `legado_${id}`,
-            observacao: itemAlvo.observacao,
+            observacao: textoSemTag,
             criado_em: itemAlvo.created_at || itemAlvo.criado_em || new Date().toISOString(),
             isLegacy: true,
           },
@@ -599,15 +725,17 @@ function EditarExcluirContent() {
     if (!novaObservacao.trim()) return;
     try {
       const observationText = novaObservacao.trim();
-      const data = await movimentacaoService.addObservation(tipo, itemEditando.id, observationText);
+      const tagAtual = getTagPrensagemAtual();
+      const data = await movimentacaoService.addObservation(tipo, itemEditando.id, observationText, tagAtual);
       const observationRecord = {
         id: data.id,
         observacao: observationText,
         criado_em: new Date().toISOString(),
       };
+      const obsComposta = comporObservacao(tagAtual, observationText);
       setObservacoes((prev) => [observationRecord, ...prev.filter((o) => !o.isLegacy)]);
       setNovaObservacao('');
-      setItemEditando((prev) => ({ ...prev, observacao: observationText }));
+      setItemEditando((prev) => ({ ...prev, observacao: obsComposta }));
     } catch (err) {
       if (err.message && err.message.includes('disco_id') && err.message.includes('not-null')) {
         setMensagem({
@@ -624,15 +752,21 @@ function EditarExcluirContent() {
   const excluirObservacao = async (obsOrId) => {
     const id = typeof obsOrId === 'object' ? obsOrId.id : obsOrId;
     const isLegacy = typeof obsOrId === 'object' ? obsOrId.isLegacy : String(id).startsWith('legado_');
+    const tagAtual = getTagPrensagemAtual();
     try {
       if (isLegacy) {
-        await itemService.updateItem(tipo, itemEditando.id, { observacao: null });
+        const observacaoPreservada = comporObservacao(tagAtual, null);
+        await itemService.updateItem(tipo, itemEditando.id, { observacao: observacaoPreservada });
         setObservacoes((prev) => prev.filter((o) => o.id !== id));
+        setItemEditando((prev) => ({ ...prev, observacao: observacaoPreservada }));
       } else {
         await movimentacaoService.deleteObservation(tipo, itemEditando.id, id);
-        setObservacoes((prev) => prev.filter((o) => o.id !== id));
         const remaining = observacoes.filter((observation) => observation.id !== id && !observation.isLegacy);
-        setItemEditando((prev) => ({ ...prev, observacao: remaining[0]?.observacao || null }));
+        const nextObsComp = comporObservacao(tagAtual, remaining[0]?.observacao || null);
+        // Rede de segurança enquanto a migration SQL não estiver aplicada
+        await itemService.updateItem(tipo, itemEditando.id, { observacao: nextObsComp });
+        setObservacoes((prev) => prev.filter((o) => o.id !== id));
+        setItemEditando((prev) => ({ ...prev, observacao: nextObsComp }));
       }
     } catch (err) {
       setMensagem({ tipo: 'error', texto: `Erro ao excluir observação: ${err.message}` });
@@ -860,8 +994,8 @@ function EditarExcluirContent() {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label>Loja *</label>
-                  <select name="loja" value={form.loja || ''} onChange={handleChange}>
+                  <label>Loja {form.ativo !== false ? '*' : '(Opcional)'}</label>
+                  <select name="loja" value={form.loja || ''} onChange={handleChange} aria-required={form.ativo !== false}>
                     <option value="">Nenhuma / Sem Loja</option>
                     {STORE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -881,12 +1015,12 @@ function EditarExcluirContent() {
                     }}
                   >
                     <label style={{ marginBottom: 0 }}>
-                      {(form.loja === 'Loja 1' || form.loja === 'Loja 2') && itemEditando.categoria === 'discos'
+                      {(form.loja === 'Loja 1' || form.loja === 'Loja 2') && tipo === CATEGORY_IDS.DISCOS
                         ? 'Caixa'
                         : 'Localização'}
                     </label>
                     {(form.loja === 'Loja 1' || form.loja === 'Loja 2') &&
-                      itemEditando.categoria === 'discos' && (
+                      tipo === CATEGORY_IDS.DISCOS && (
                         <button
                           type="button"
                           onClick={() => setCustomCaixaMode(!customCaixaMode)}
@@ -905,7 +1039,7 @@ function EditarExcluirContent() {
                   </div>
 
                   {(form.loja === 'Loja 1' || form.loja === 'Loja 2') &&
-                  itemEditando.categoria === 'discos' &&
+                  tipo === CATEGORY_IDS.DISCOS &&
                   !customCaixaMode ? (
                     <select name="caixa" value={form.caixa || ''} onChange={handleChange}>
                       <option value="">Selecione a caixa</option>
@@ -930,7 +1064,7 @@ function EditarExcluirContent() {
                         placeholder={
                           form.loja === 'Loja 2'
                             ? 'Ex: Caixa 5B, 5b...'
-                            : form.loja === 'Loja 1' && itemEditando.categoria === 'discos'
+                            : form.loja === 'Loja 1' && tipo === CATEGORY_IDS.DISCOS
                             ? 'Ex: 15'
                             : 'Ex: 15, Estante A...'
                         }
@@ -950,8 +1084,34 @@ function EditarExcluirContent() {
 
               <div className="form-row">
                 <div className="form-group">
-                  <label>Preço (R$) *</label>
-                  <input name="preco" type="text" inputMode="decimal" value={form.preco} onChange={handleChange} aria-required="true" />
+                  <label>Preço (R$) {form.ativo !== false ? '*' : '(Opcional)'}</label>
+                  <input
+                    name="preco"
+                    type="text"
+                    inputMode="numeric"
+                    value={form.preco}
+                    onChange={(e) => {
+                      handleChange(e);
+                      if (erroPreco && !lerPrecoInteiro(e.target.value).erro) {
+                        setErroPreco('');
+                      }
+                    }}
+                    onBlur={() => {
+                      const { texto, erro } = normalizarPrecoNoBlur(form.preco);
+                      if (texto !== form.preco) {
+                        setForm((prev) => ({ ...prev, preco: texto }));
+                      }
+                      setErroPreco(mensagemErroPreco(erro));
+                    }}
+                    aria-required={form.ativo !== false}
+                    aria-invalid={erroPreco ? 'true' : undefined}
+                    placeholder="Ex: 50"
+                  />
+                  {erroPreco && (
+                    <span role="alert" style={{ color: 'var(--danger)', fontSize: '12px', display: 'block', marginTop: '4px' }}>
+                      {erroPreco}
+                    </span>
+                  )}
                 </div>
                 <div
                   className="form-group"
@@ -996,8 +1156,9 @@ function EditarExcluirContent() {
                 type="button"
                 className="btn btn-primary btn-save-item"
                 onClick={salvar}
+                disabled={isSalvando}
               >
-                Salvar Alterações
+                {isSalvando ? 'Salvando...' : 'Salvar Alterações'}
               </button>
             </div>
           </div>
@@ -1022,12 +1183,17 @@ function EditarExcluirContent() {
           confirmText={itemEditando?.ativo !== false ? 'Sim, registrar saída' : 'Sim, excluir'}
           cancelText="Cancelar"
           variant="danger"
-          onConfirm={() => {
+          isSubmitting={isExcluindo}
+          onConfirm={async () => {
             const id = confirmarExclusao;
-            excluir(id);
-            voltarParaBusca();
+            const ok = await excluir(id);
+            if (ok) {
+              voltarParaBusca();
+            }
           }}
-          onClose={() => setConfirmarExclusao(null)}
+          onClose={() => {
+            if (!isExcluindo) setConfirmarExclusao(null);
+          }}
         />
 
         <BarcodeScannerModal
@@ -1067,6 +1233,9 @@ function EditarExcluirContent() {
           onTabChange={(novaTab) => {
             setTipo(novaTab);
             setResultados([]);
+            setScannerBuscaResultados([]);
+            setScannerBuscaCodigo('');
+            jaBuscouRef.current = false;
             setMensagem(null);
             setItemEditando(null);
             setTela('busca');
@@ -1075,7 +1244,7 @@ function EditarExcluirContent() {
         <AlertMessage message={mensagem} onClose={() => setMensagem(null)} />
 
         <div className="filterCard" style={{ marginTop: '16px' }}>
-          <div className="form-group" style={{ width: '100%', marginBottom: '10px' }}>
+          <div className="form-group" style={{ width: '100%', marginBottom: '10px', position: 'relative' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <FaMagnifyingGlass /> Buscar por{' '}
               {tipo === CATEGORY_IDS.DVDS || tipo === CATEGORY_IDS.VHS ? 'título' : 'artista ou título'}
@@ -1098,7 +1267,7 @@ function EditarExcluirContent() {
                   setScannerTarget('busca');
                   setIsScannerOpen(true);
                 }}
-                className="discogs-scanner-chip"
+                className="discogs-scanner-chip discogs-scanner-chip--mobile-only"
                 title="Escanear código de barras para localizar no estoque"
               >
                 <FaBarcode size={14} /> Barras
@@ -1109,12 +1278,87 @@ function EditarExcluirContent() {
                   setScannerTarget('busca');
                   setIsOcrOpen(true);
                 }}
-                className="discogs-scanner-chip"
+                className="discogs-scanner-chip discogs-scanner-chip--mobile-only"
                 title="Ler código de catálogo com a câmera (OCR)"
               >
                 <MdDocumentScanner size={16} /> OCR
               </button>
             </div>
+            {scannerBuscaResultados.length > 0 && (
+              <ul
+                className="sugestoes-dropdown"
+                style={{ position: 'relative', top: 0, left: 0, right: 0, marginTop: '8px', maxHeight: '260px', overflowY: 'auto' }}
+              >
+                <li
+                  className="sugestoes-header"
+                  style={{
+                    background: 'var(--bg-card)',
+                    padding: '8px 10px',
+                    fontSize: '12px',
+                    borderBottom: '1px solid var(--border)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                  }}
+                >
+                  <span>Edições para &quot;{scannerBuscaCodigo}&quot;:</span>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cod = scannerBuscaCodigo;
+                        setScannerBuscaResultados([]);
+                        setScannerBuscaCodigo('');
+                        setTermo(cod);
+                        buscar(cod);
+                      }}
+                      style={{
+                        color: 'var(--accent-text)',
+                        background: 'none',
+                        border: 'none',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                      }}
+                    >
+                      Buscar código bruto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScannerBuscaResultados([]);
+                        setScannerBuscaCodigo('');
+                      }}
+                      style={{
+                        color: 'var(--text-muted)',
+                        background: 'none',
+                        border: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Fechar (X)
+                    </button>
+                  </div>
+                </li>
+                {scannerBuscaResultados.map((res) => (
+                  <li
+                    key={res.id}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      aplicarResultadoScannerNaBusca(res, scannerBuscaCodigo);
+                    }}
+                    style={{ padding: '8px 10px', cursor: 'pointer' }}
+                  >
+                    <span className="sugestoes-title" style={{ fontWeight: 500, display: 'block' }}>
+                      {res.title}
+                    </span>
+                    <span className="sugestoes-meta" style={{ fontSize: '12px' }}>
+                      {[res.year, res.catno, res.country].filter(Boolean).join(' • ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
 
           <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1122,7 +1366,13 @@ function EditarExcluirContent() {
               type="checkbox"
               id="mostrarInativos"
               checked={mostrarInativos}
-              onChange={(e) => setMostrarInativos(e.target.checked)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setMostrarInativos(checked);
+                if (jaBuscouRef.current && termo.trim()) {
+                  buscar(termo, checked);
+                }
+              }}
               style={{ width: 'auto', accentColor: 'var(--accent)' }}
             />
             <label

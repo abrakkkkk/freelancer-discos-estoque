@@ -199,7 +199,7 @@ function aplicarFiltrosComuns(query, { mostrarAtivos, mostrarInativos, filtroCai
   return filtrada;
 }
 
-function aplicarFiltroBuscaSql(query, effectiveWords, isVideo) {
+export function aplicarFiltroBuscaSql(query, effectiveWords, isVideo) {
   let filtrada = query;
   effectiveWords.forEach((palavra) => {
     const padrao = accentInsensitivePattern(palavra);
@@ -217,7 +217,7 @@ function aplicarFiltroBuscaSql(query, effectiveWords, isVideo) {
   return filtrada;
 }
 
-function filtrarItensPorTokens(itens, effectiveWords, isVideo) {
+export function filtrarItensPorTokens(itens, effectiveWords, isVideo) {
   return itens.filter((item) => {
     const tituloSemAcento = removeAcentos(item.titulo || '');
     const artistaSemAcento = removeAcentos(item.artista || '');
@@ -823,9 +823,9 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
   }
 
   async function fetchTodosItensBusca(category, colunas, filtros, effectiveWords, isVideo) {
-    const consulta = (inicio) => {
+    const consulta = (inicio, comContagem = false) => {
       let q = aplicarFiltrosComuns(
-        from(category).select(colunas, inicio === 0 ? { count: 'exact' } : undefined),
+        from(category).select(colunas, comContagem ? { count: 'exact' } : undefined),
         filtros
       );
       q = aplicarFiltroBuscaSql(q, effectiveWords, isVideo);
@@ -834,15 +834,28 @@ export function createCatalogFetchService({ from, getDistinctCaixas = null, now 
         .range(inicio, inicio + SUPABASE_PAGE_SIZE - 1);
     };
 
-    const primeira = await consulta(0);
+    // Evita count exact na 1ª página: 99% das buscas retornam < 1000 linhas em 1 única query leve.
+    const primeira = await consulta(0, false);
     if (primeira.error) throw primeira.error;
 
     let linhas = primeira.data || [];
-    const total = Math.min(primeira.count ?? linhas.length, SEARCH_MAX_ROWS);
+    if (linhas.length < SUPABASE_PAGE_SIZE) {
+      return linhas;
+    }
 
+    const segunda = await consulta(SUPABASE_PAGE_SIZE, true);
+    if (segunda.error) throw segunda.error;
+
+    const dadosSegunda = segunda.data || [];
+    linhas = linhas.concat(dadosSegunda);
+    if (dadosSegunda.length < SUPABASE_PAGE_SIZE) {
+      return linhas;
+    }
+
+    const total = Math.min(segunda.count ?? linhas.length, SEARCH_MAX_ROWS);
     const restantes = [];
-    for (let inicio = SUPABASE_PAGE_SIZE; inicio < total; inicio += SUPABASE_PAGE_SIZE) {
-      restantes.push(consulta(inicio));
+    for (let inicio = SUPABASE_PAGE_SIZE * 2; inicio < total; inicio += SUPABASE_PAGE_SIZE) {
+      restantes.push(consulta(inicio, false));
     }
 
     for (const res of await Promise.all(restantes)) {

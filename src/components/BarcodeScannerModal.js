@@ -53,6 +53,10 @@ function isValidRetailBarcode(code) {
   return false;
 }
 
+function nowMs() {
+  return Date.now();
+}
+
 export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
   const [erroCamera, setErroCamera] = useState(null);
   const [cameras, setCameras] = useState([]);
@@ -68,6 +72,10 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
   const [zoomCapabilities, setZoomCapabilities] = useState({ min: 1, max: 1 });
 
   const scannerRef = useRef(null);
+  const startPromiseRef = useRef(null);
+  const stopGenRef = useRef(0);
+  const activeRef = useRef(false);
+  const closeRef = useRef(null);
   const audioCtxRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -105,7 +113,8 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
 
   const handleDetected = (decodedText) => {
     playBeep();
-    stopScanner();
+    activeRef.current = false;
+    void stopScanner();
     onScan(decodedText.trim());
     onClose();
   };
@@ -120,7 +129,7 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
       return;
     }
 
-    const now = Date.now();
+    const now = nowMs();
     // 2. Consenso: exige pelo menos 2 frames consecutivos idênticos em menos de 1.5s
     if (candidateRef.current.code === clean && (now - candidateRef.current.firstSeen) < 1500) {
       candidateRef.current.count += 1;
@@ -170,23 +179,46 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
   };
 
   const stopScanner = async () => {
+    stopGenRef.current += 1;
     setTorchOn(false);
     setHasTorch(false);
     setHasZoom(false);
     candidateRef.current = { code: '', count: 0, firstSeen: 0 };
 
-    if (scannerRef.current) {
+    const pendingStart = startPromiseRef.current;
+    const instance = scannerRef.current;
+    startPromiseRef.current = null;
+    scannerRef.current = null;
+
+    if (pendingStart) {
       try {
-        if (scannerRef.current.isScanning) {
-          await scannerRef.current.stop();
+        await pendingStart;
+      } catch (_) {
+        // start() falhou; instância não ficou escaneando
+      }
+    }
+
+    if (instance) {
+      try {
+        if (instance.isScanning) {
+          await instance.stop();
         }
-        await scannerRef.current.clear();
+        await instance.clear();
       } catch (err) {
         console.warn('Erro ao finalizar scanner:', err);
       }
-      scannerRef.current = null;
     }
   };
+
+  const fecharScanner = () => {
+    activeRef.current = false;
+    void stopScanner();
+    onClose();
+  };
+
+  useEffect(() => {
+    closeRef.current = fecharScanner;
+  });
 
   const toggleTorch = async () => {
     try {
@@ -237,8 +269,11 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
     setIsStarting(true);
     candidateRef.current = { code: '', count: 0, firstSeen: 0 };
 
+    let gen = 0;
     try {
       await stopScanner();
+      if (!activeRef.current) return;
+      gen = ++stopGenRef.current;
 
       // Suporta EXCLUSIVAMENTE formatos de comércio de discos/CDs
       const html5QrCode = new Html5Qrcode('barcode-reader-container', {
@@ -258,8 +293,8 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
       scannerRef.current = html5QrCode;
 
       // Inicia imediatamente com a câmera traseira padrão sem travar a UI aguardando enumeração
-      const cameraToUse = preferredCameraId 
-        ? { deviceId: { exact: preferredCameraId } } 
+      const cameraToUse = preferredCameraId
+        ? { deviceId: { exact: preferredCameraId } }
         : { facingMode: 'environment' };
 
       const qrboxFunction = (viewfinderWidth, viewfinderHeight) => {
@@ -269,8 +304,8 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
         return { width: Math.max(220, width), height: Math.max(110, height) };
       };
 
-      // Inicialização direta instantânea
-      await html5QrCode.start(
+      // Inicialização direta instantânea; registra a promise para aguardar antes de parar se fechar rápido
+      const startPromise = html5QrCode.start(
         cameraToUse,
         {
           fps: 20,
@@ -282,11 +317,19 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
         },
         () => {}
       );
+      startPromiseRef.current = startPromise;
+      await startPromise;
+
+      if (!activeRef.current || gen !== stopGenRef.current) {
+        return;
+      }
+      startPromiseRef.current = null;
 
       setIsStarting(false);
 
       // Obter lista de câmeras em background (assíncrono sem bloquear a abertura)
       Html5Qrcode.getCameras().then(devices => {
+        if (!activeRef.current || gen !== stopGenRef.current) return;
         if (devices && devices.length > 0) {
           setCameras(devices);
           if (preferredCameraId) {
@@ -338,6 +381,9 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
         console.warn('Ajuste de capacidades da câmera não suportado neste aparelho:', trackErr);
       }
     } catch (err) {
+      if (!activeRef.current || (gen && gen !== stopGenRef.current)) {
+        return;
+      }
       console.error('Erro ao iniciar câmera:', err);
       setIsStarting(false);
       setErroCamera(
@@ -359,19 +405,35 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
 
   useEffect(() => {
     if (isOpen) {
+      activeRef.current = true;
       startScanner();
       return () => {
-        stopScanner();
+        activeRef.current = false;
+        void stopScanner();
       };
     } else {
-      stopScanner();
+      activeRef.current = false;
+      void stopScanner();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="scanner-modal-overlay" onClick={() => { stopScanner(); onClose(); }}>
+    <div className="scanner-modal-overlay barcode-scanner-overlay" onClick={fecharScanner}>
       <div className="scanner-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="scanner-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -381,7 +443,7 @@ export default function BarcodeScannerModal({ isOpen, onClose, onScan }) {
           <button 
             type="button" 
             className="scanner-close-btn"
-            onClick={() => { stopScanner(); onClose(); }}
+            onClick={fecharScanner}
             title="Fechar"
           >
             <IoClose size={22} />

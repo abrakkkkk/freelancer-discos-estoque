@@ -77,8 +77,9 @@ export function createStockWriteService({ rpc, invalidateCache = () => {}, notif
     },
 
     async promoteReplacement(category, replacementId, targetBox, targetStore, movement) {
-      const payload = {};
-      if (targetBox) payload.caixa = targetBox;
+      // A reserva assume a localização do item vendido; sem caixa de destino, limpa a caixa antiga
+      // (ex.: "Estoque Superior") em vez de mantê-la.
+      const payload = { caixa: targetBox || null };
       if (targetStore) payload.loja = targetStore;
 
       await runTransaction({
@@ -89,8 +90,23 @@ export function createStockWriteService({ rpc, invalidateCache = () => {}, notif
         p_movement: movement,
       });
 
-      if (targetBox || targetStore) invalidateCache();
+      invalidateCache();
       notify(category, [replacementId]);
+    },
+
+    async restoreItems(category, operations) {
+      if (!operations || operations.length === 0) return { count: 0 };
+      const data = await runTransaction({
+        p_action: 'restore',
+        p_category: category,
+        p_operations: operations,
+      });
+      if (data?.count !== operations.length) {
+        throw new Error('Nem todos os itens puderam ser restaurados.');
+      }
+      invalidateCache();
+      notify(category, operations.map((operation) => operation.id));
+      return data;
     },
   };
 }

@@ -6,6 +6,13 @@ import AlbumCover from '@/components/AlbumCover';
 import { useTouchGuardTap } from '@/hooks/useTouchGuardTap';
 import { getStoreBadgeColor } from '@/constants/config';
 
+const CATEGORY_NOUNS = {
+  discos: { singular: 'disco', plural: 'discos' },
+  cds: { singular: 'CD', plural: 'CDs' },
+  dvds: { singular: 'DVD', plural: 'DVDs' },
+  vhs: { singular: 'VHS', plural: 'VHS' },
+};
+
 function AudioCardRow({
   d,
   isSelected,
@@ -16,7 +23,7 @@ function AudioCardRow({
   localLabel,
   getEdicaoTag,
   getDisplayCaixa,
-  itemName
+  singularName
 }) {
   const touchProps = useTouchGuardTap(() => {
     if (onToggleSelect) onToggleSelect(d);
@@ -120,25 +127,29 @@ function AudioCardRow({
       </td>
       {showLoja && (
         <td data-label="Loja" className="desktop-only cell-desktop-col">
-          <span className={`cell-desktop-loja ${d.loja === 'Loja 1' ? 'loja-badge-1' : d.loja === 'Loja 2' ? 'loja-badge-2' : 'loja-badge-anexo'}`}>
-            {d.loja}
-          </span>
+          {d.loja ? (
+            <span className={`cell-desktop-loja ${d.loja === 'Loja 1' ? 'loja-badge-1' : d.loja === 'Loja 2' ? 'loja-badge-2' : 'loja-badge-anexo'}`}>
+              {d.loja}
+            </span>
+          ) : (
+            <span className="text-empty">—</span>
+          )}
         </td>
       )}
       <td data-label="Preço" className="desktop-only cell-desktop-col cell-desktop-preco">R$ {Number(d.preco || 0).toFixed(2).replace('.', ',')}</td>
       <td data-label="Status" className="desktop-only cell-desktop-col">
-        <span className={`badge ${d.ativo ? 'badge-entrada' : 'badge-estoque-superior'}`} style={{ borderRadius: 'var(--radius-xs)', padding: '4px 10px', fontSize: '12px' }}>
-          {d.ativo ? 'Ativo' : 'Inativo'}
+        <span className={`badge ${d.ativo !== false ? 'badge-entrada' : 'badge-estoque-superior'}`} style={{ borderRadius: 'var(--radius-xs)', padding: '4px 10px', fontSize: '12px' }}>
+          {d.ativo !== false ? 'Ativo' : 'Inativo'}
         </span>
       </td>
       <td data-label="Ação">
         <div className="actionBtnRow">
-          <Link href={`/editar?id=${d.id}&tipo=${activeTab}`} title={`Editar ${itemName.slice(0, -1)}`} className="iconBtn">
+          <Link href={`/editar?id=${d.id}&tipo=${activeTab}`} title={`Editar ${singularName}`} className="iconBtn">
             <FaEdit size={14} />
           </Link>
           <button 
             onClick={() => onDelete(d.id, d.titulo || d.artista || 'Item')} 
-            title={`Excluir ${itemName.slice(0, -1)}`}
+            title={`Excluir ${singularName}`}
             className="iconBtn delete"
           >
             <MdDelete size={16} />
@@ -159,7 +170,7 @@ function StandardRow({
   hasCover,
   isVideo,
   getDisplayCaixa,
-  itemName
+  singularName
 }) {
   const touchProps = useTouchGuardTap(() => {
     if (onToggleSelect) onToggleSelect(d);
@@ -169,17 +180,18 @@ function StandardRow({
     <tr 
       key={d.id} 
       {...touchProps}
-      className={`catalog-row ${isSelected ? 'catalog-row-selected' : ''}`} 
+      className={`catalog-row catalog-row-standard ${isSelected ? 'catalog-row-selected' : ''}`} 
       style={{
         ...(d.ativo === false ? { opacity: 0.5 } : {}),
         cursor: 'pointer'
       }}
     >
-      <td data-label="Selecionar" className="desktop-only cell-desktop-col" style={{ textAlign: 'center', width: '40px' }}>
+      <td data-label="Selecionar" className="catalog-standard-select-cell cell-desktop-col" style={{ textAlign: 'center', width: '40px' }}>
         <input 
           type="checkbox" 
           checked={isSelected} 
           onChange={() => onToggleSelect && onToggleSelect(d)} 
+          aria-label={`Selecionar ${d.titulo || singularName}`}
           style={{ cursor: 'pointer', width: '18px', height: '18px', accentColor: 'var(--accent)' }} 
         />
       </td>
@@ -224,18 +236,18 @@ function StandardRow({
       )}
       <td data-label="Preço" className="cell-desktop-preco">R$ {Number(d.preco || 0).toFixed(2).replace('.', ',')}</td>
       <td data-label="Status">
-        <span className={`badge ${d.ativo ? 'badge-entrada' : 'badge-estoque-superior'}`} style={{ borderRadius: 'var(--radius-xs)', padding: '4px 10px', fontSize: '12px' }}>
-          {d.ativo ? 'Ativo' : 'Inativo'}
+        <span className={`badge ${d.ativo !== false ? 'badge-entrada' : 'badge-estoque-superior'}`} style={{ borderRadius: 'var(--radius-xs)', padding: '4px 10px', fontSize: '12px' }}>
+          {d.ativo !== false ? 'Ativo' : 'Inativo'}
         </span>
       </td>
       <td data-label="Ação">
         <div className="actionBtnRow">
-          <Link href={`/editar?id=${d.id}&tipo=${activeTab}`} title={`Editar ${itemName.slice(0, -1)}`} className="iconBtn">
+          <Link href={`/editar?id=${d.id}&tipo=${activeTab}`} title={`Editar ${singularName}`} className="iconBtn">
             <FaEdit size={14} />
           </Link>
           <button 
             onClick={() => onDelete(d.id, d.titulo || d.artista || 'Item')} 
-            title={`Excluir ${itemName.slice(0, -1)}`}
+            title={`Excluir ${singularName}`}
             className="iconBtn delete"
           >
             <MdDelete size={16} />
@@ -260,7 +272,7 @@ export default function CatalogTable({
   onToggleSelectAll
 }) {
   const isVideo = activeTab === 'dvds' || activeTab === 'vhs';
-  const itemName = activeTab === 'discos' ? 'discos' : activeTab === 'dvds' ? 'DVDs' : activeTab === 'vhs' ? 'VHS' : 'CDs';
+  const noun = CATEGORY_NOUNS[activeTab] || { singular: 'item', plural: 'itens' };
   const hasCover = activeTab === 'discos' || activeTab === 'cds';
   const isAudioCard = activeTab === 'discos' || activeTab === 'cds';
 
@@ -290,7 +302,7 @@ export default function CatalogTable({
   };
 
   if (itens.length === 0) {
-    return <div className="empty-state">Nenhum {itemName.slice(0, -1)} encontrado.</div>;
+    return <div className="empty-state">Nenhum {noun.singular} encontrado.</div>;
   }
 
   const isAllCurrentPageSelected = itens.length > 0 && itens.every(d => selectedIds.includes(d.id));
@@ -367,7 +379,7 @@ export default function CatalogTable({
                   localLabel={localLabel}
                   getEdicaoTag={getEdicaoTag}
                   getDisplayCaixa={getDisplayCaixa}
-                  itemName={itemName}
+                  singularName={noun.singular}
                 />
               );
             }
@@ -384,7 +396,7 @@ export default function CatalogTable({
                 hasCover={hasCover}
                 isVideo={isVideo}
                 getDisplayCaixa={getDisplayCaixa}
-                itemName={itemName}
+                singularName={noun.singular}
               />
             );
           })}

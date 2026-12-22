@@ -9,7 +9,8 @@ import { useCatalog } from '@/hooks/useCatalog';
 import { useCaixas } from '@/hooks/useCaixas';
 import { itemService } from '@/services/itemService';
 import { movimentacaoService } from '@/services/movimentacaoService';
-import { PAGINATION, CATEGORY_IDS } from '@/constants/config';
+import { CATEGORY_IDS, PAGINATION } from '@/constants/config';
+import { formatCaixa } from '@/utils/stringUtils';
 import { useUndo } from '@/contexts/UndoContext';
 import { useStore } from '@/contexts/StoreContext';
 import { useReposicao } from '@/contexts/ReposicaoContext';
@@ -26,14 +27,24 @@ import AlertMessage from '@/components/AlertMessage';
 
 const CoverScannerModal = dynamic(() => import('@/components/CoverScannerModal'), { ssr: false });
 
+const CATEGORY_NOUNS = {
+  discos: { singular: 'disco', plural: 'discos', Singular: 'Disco', Plural: 'Discos' },
+  cds: { singular: 'CD', plural: 'CDs', Singular: 'CD', Plural: 'CDs' },
+  dvds: { singular: 'DVD', plural: 'DVDs', Singular: 'DVD', Plural: 'DVDs' },
+  vhs: { singular: 'VHS', plural: 'VHS', Singular: 'VHS', Plural: 'VHS' },
+};
+
 export default function CatalogoClone() {
   const { activeStore } = useStore();
   const { registerUndo } = useUndo();
   const { adicionarTarefa, removerTarefa } = useReposicao();
 
   const catalog = useCatalog(CATEGORY_IDS.DISCOS, { initialLoja: activeStore });
+  const refreshCatalog = catalog.refresh;
   const { caixas } = useCaixas(catalog.filtroLoja || activeStore);
   const prevActiveStoreRef = useRef(activeStore);
+  const prevTabRef = useRef(catalog.activeTab);
+  const selecionadosCountRef = useRef(0);
 
   // Estados locais da página
   const [exportando, setExportando] = useState(false);
@@ -60,19 +71,41 @@ export default function CatalogoClone() {
     return () => clearTimeout(timer);
   }, [feedbackMsg]);
 
+  // Mantém contagem de selecionados em ref para mensagens ao trocar aba/loja
+  useEffect(() => {
+    selecionadosCountRef.current = itensSelecionados.length;
+  }, [itensSelecionados]);
+
   // Limpa avisos e seleção ao alternar categorias
   useEffect(() => {
-    setFeedbackMsg(null);
+    if (prevTabRef.current === catalog.activeTab) return;
+    prevTabRef.current = catalog.activeTab;
+    const tinhaSelecao = selecionadosCountRef.current > 0;
     setItensSelecionados([]);
+    setFeedbackMsg(tinhaSelecao ? { tipo: 'info', texto: 'Seleção limpa ao trocar de categoria.' } : null);
   }, [catalog.activeTab]);
 
   // Sincroniza filtro de loja global apenas quando a loja ativa mudar após a montagem
   useEffect(() => {
     if (prevActiveStoreRef.current === activeStore) return;
     prevActiveStoreRef.current = activeStore;
+    const tinhaSelecao = selecionadosCountRef.current > 0;
+    setItensSelecionados([]);
+    if (tinhaSelecao) {
+      setFeedbackMsg({ tipo: 'info', texto: 'Seleção limpa ao trocar de loja.' });
+    }
     catalog.setFiltroLoja(activeStore);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStore]);
+
+  // Atualiza catálogo quando outro fluxo (ex.: Reposição ou Undo) alterar o estoque
+  useEffect(() => {
+    const handleEstoqueAtualizado = () => {
+      refreshCatalog();
+    };
+    window.addEventListener('estoque:atualizado', handleEstoqueAtualizado);
+    return () => window.removeEventListener('estoque:atualizado', handleEstoqueAtualizado);
+  }, [refreshCatalog]);
 
   // Reconhecimento de capa pelo scanner
   const handleCoverRecognized = ({ artista, titulo, confianca }) => {
@@ -176,26 +209,10 @@ export default function CatalogoClone() {
       catalog.setItens(catalog.itens.filter((item) => item.id !== id));
       catalog.setTotal(catalog.total - 1);
 
-      if (itemToDelete) {
-        const undoMovements = isAtivo
-          ? [{
-              itemId: id,
-              payload: movimentacaoService.createMovementPayload(
-                catalog.activeTab,
-                id,
-                'entrada',
-                itemToDelete.quantidade || 1,
-                'Estorno de saída (desfazer exclusão)',
-              ),
-            }]
-          : [];
-        registerUndo(catalog.activeTab, [itemToDelete], () => {
-          catalog.refresh();
-        }, undoMovements);
-      }
       setItemParaExcluir(null);
 
-      // Checa reposição para itens ativos
+      // Checa reposição para itens ativos antes de registrar Undo para vincular as tarefas geradas
+      const reposicaoTaskIds = [];
       if (isAtivo) {
         try {
           const replacements = await itemService.findReplacements(catalog.activeTab, {
@@ -212,6 +229,7 @@ export default function CatalogoClone() {
               totalReservas: replacements.length,
               categoria: catalog.activeTab,
             });
+            reposicaoTaskIds.push(`${catalog.activeTab}_${reserva.id}`);
 
             setReposicaoData({
               itemSaida: itemToDelete,
@@ -222,6 +240,30 @@ export default function CatalogoClone() {
         } catch (erroReposicao) {
           console.warn('Erro ao verificar reposição:', erroReposicao);
         }
+      }
+
+      if (itemToDelete) {
+        const undoMovements = isAtivo
+          ? [{
+              itemId: id,
+              payload: movimentacaoService.createMovementPayload(
+                catalog.activeTab,
+                id,
+                'entrada',
+                itemToDelete.quantidade || 1,
+                'Estorno de saída (desfazer exclusão)',
+              ),
+            }]
+          : [];
+        registerUndo(
+          catalog.activeTab,
+          [itemToDelete],
+          () => {
+            catalog.refresh();
+          },
+          undoMovements,
+          reposicaoTaskIds.length > 0 ? { reposicaoTaskIds } : {}
+        );
       }
 
       setFeedbackMsg({
@@ -249,6 +291,7 @@ export default function CatalogoClone() {
 
     const totalItens = itensSelecionados.length;
     const category = catalog.activeTab;
+    const noun = CATEGORY_NOUNS[category] || { singular: 'item', plural: 'itens' };
 
     try {
       await itemService.bulkDeleteWithMovement(
@@ -257,24 +300,9 @@ export default function CatalogoClone() {
         'Saída (Baixa via Catálogo)'
       );
 
-      const undoMovements = itensSelecionados
-        .filter((item) => item.ativo !== false)
-        .map((item) => ({
-          itemId: item.id,
-          payload: movimentacaoService.createMovementPayload(
-            category,
-            item.id,
-            'entrada',
-            item.quantidade || 1,
-            'Estorno de saída (desfazer baixa em lote)',
-          ),
-        }));
-      registerUndo(category, itensSelecionados, () => {
-        catalog.refresh();
-      }, undoMovements);
-
-      // Checa reposições automáticas dos ativos
+      // Checa reposições automáticas dos ativos antes de registrar Undo
       const itensAtivos = itensSelecionados.filter((item) => item.ativo !== false);
+      const reposicaoTaskIds = [];
       for (const item of itensAtivos) {
         try {
           const replacements = await itemService.findReplacements(category, {
@@ -283,21 +311,43 @@ export default function CatalogoClone() {
             excludeId: item.id,
           });
           if (replacements && replacements.length > 0) {
+            const reserva = replacements[0];
             adicionarTarefa({
               itemSaida: item,
-              reserva: replacements[0],
+              reserva,
               totalReservas: replacements.length,
               categoria: category,
             });
+            reposicaoTaskIds.push(`${category}_${reserva.id}`);
           }
         } catch (repErr) {
           console.warn('Erro ao checar reposição para item:', item.id, repErr);
         }
       }
 
+      const undoMovements = itensAtivos.map((item) => ({
+        itemId: item.id,
+        payload: movimentacaoService.createMovementPayload(
+          category,
+          item.id,
+          'entrada',
+          item.quantidade || 1,
+          'Estorno de saída (desfazer baixa em lote)',
+        ),
+      }));
+      registerUndo(
+        category,
+        itensSelecionados,
+        () => {
+          catalog.refresh();
+        },
+        undoMovements,
+        reposicaoTaskIds.length > 0 ? { reposicaoTaskIds } : {}
+      );
+
       setFeedbackMsg({
         tipo: 'success',
-        texto: `Baixa registrada com sucesso para ${totalItens} ${totalItens === 1 ? 'disco' : 'discos'}!`,
+        texto: `Baixa registrada com sucesso para ${totalItens} ${totalItens === 1 ? noun.singular : noun.plural}!`,
       });
 
       setItensSelecionados([]);
@@ -307,7 +357,7 @@ export default function CatalogoClone() {
       console.error('Erro na baixa em lote:', error);
       setFeedbackMsg({
         tipo: 'error',
-        texto: `Erro ao dar baixa nos discos: ${error.message || 'Falha na operação.'}`,
+        texto: `Erro ao dar baixa nos ${noun.plural}: ${error.message || 'Falha na operação.'}`,
       });
     } finally {
       setIsBaixandoLote(false);
@@ -320,7 +370,7 @@ export default function CatalogoClone() {
     setIsRepondo(true);
     try {
       const { itemSaida, reserva } = reposicaoData;
-      const destinoLocal = itemSaida.caixa ? `Caixa ${itemSaida.caixa}` : 'estoque ativo';
+      const destinoLocal = itemSaida.caixa ? formatCaixa(itemSaida.caixa, itemSaida.loja) : 'estoque ativo';
       const payloadMovimentacao = movimentacaoService.createMovementPayload(
         catalog.activeTab,
         reserva.id,
@@ -338,7 +388,7 @@ export default function CatalogoClone() {
 
       setFeedbackMsg({
         tipo: 'success',
-        texto: `"${reserva.titulo}" reposto com sucesso na ${itemSaida.caixa ? `Caixa ${itemSaida.caixa}` : 'sua localização'}!`,
+        texto: `"${reserva.titulo}" reposto com sucesso na ${itemSaida.caixa ? formatCaixa(itemSaida.caixa, itemSaida.loja) : 'sua localização'}!`,
       });
       removerTarefa(`${catalog.activeTab}_${reserva.id}`);
       setReposicaoData(null);
@@ -353,14 +403,8 @@ export default function CatalogoClone() {
 
   // Metadados computados
   const totalPaginas = Math.max(1, Math.ceil(catalog.total / PAGINATION.ITEMS_PER_PAGE));
-  const itemName =
-    catalog.activeTab === 'discos'
-      ? 'discos'
-      : catalog.activeTab === 'dvds'
-      ? 'DVDs'
-      : catalog.activeTab === 'vhs'
-      ? 'VHS'
-      : 'CDs';
+  const categoryNoun = CATEGORY_NOUNS[catalog.activeTab] || { singular: 'item', plural: 'itens', Singular: 'Item', Plural: 'Itens' };
+  const itemName = catalog.total === 1 ? categoryNoun.singular : categoryNoun.plural;
   const isVideo = catalog.activeTab === 'dvds' || catalog.activeTab === 'vhs';
   const isDiscos = (activeStore === 'Loja 1' || activeStore === 'Loja 2') && catalog.activeTab === CATEGORY_IDS.DISCOS;
   const localLabel = isDiscos ? 'Caixa' : 'Localização';
@@ -484,8 +528,9 @@ export default function CatalogoClone() {
           <>
             <div className="tableHeader">
               <span>
-                Mostrando {(catalog.pagina - 1) * PAGINATION.ITEMS_PER_PAGE + 1}–
-                {Math.min(catalog.pagina * PAGINATION.ITEMS_PER_PAGE, catalog.total)} de {catalog.total} {itemName}
+                {catalog.total === 0
+                  ? 'Nenhum resultado'
+                  : `Mostrando ${(catalog.pagina - 1) * PAGINATION.ITEMS_PER_PAGE + 1}–${Math.min(catalog.pagina * PAGINATION.ITEMS_PER_PAGE, catalog.total)} de ${catalog.total} ${itemName}`}
               </span>
             </div>
 
@@ -515,6 +560,7 @@ export default function CatalogoClone() {
       <CatalogBulkDock
         totalSelecionados={itensSelecionados.length}
         valorTotal={valorTotalSelecionados}
+        activeTab={catalog.activeTab}
         isSubmitting={isBaixandoLote}
         onClear={limparSelecao}
         onConfirm={() => setShowConfirmBaixaLote(true)}
@@ -542,13 +588,13 @@ export default function CatalogoClone() {
 
       <ConfirmModal
         isOpen={showConfirmBaixaLote}
-        title={`Dar Baixa em ${itensSelecionados.length} ${itensSelecionados.length === 1 ? 'Disco' : 'Discos'}`}
+        title={`Dar Baixa em ${itensSelecionados.length} ${itensSelecionados.length === 1 ? categoryNoun.Singular : categoryNoun.Plural}`}
         message={
           <div>
             <p style={{ margin: '0 0 12px 0', fontSize: '14px', lineHeight: 1.5 }}>
               Tem certeza que deseja registrar a baixa e saída de{' '}
               <strong style={{ color: 'var(--text, #fff)' }}>
-                {itensSelecionados.length} {itensSelecionados.length === 1 ? 'disco selecionado' : 'discos selecionados'}
+                {itensSelecionados.length} {itensSelecionados.length === 1 ? `${categoryNoun.singular} selecionado` : `${categoryNoun.plural} selecionados`}
               </strong>?
             </p>
             <div
@@ -581,7 +627,7 @@ export default function CatalogoClone() {
                     <strong>{item.titulo}</strong>
                   </span>
                   <span style={{ color: 'var(--text-muted, #a1a1aa)', flexShrink: 0 }}>
-                    {item.caixa ? `Caixa ${item.caixa}` : ''}
+                    {item.caixa ? formatCaixa(item.caixa, item.loja) : ''}
                   </span>
                 </div>
               ))}

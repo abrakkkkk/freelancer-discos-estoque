@@ -69,7 +69,7 @@ export const loteFotosService = {
     const finalTitulo = tituloGemini || itemNormalizado?.titulo || '';
     const finalAno = anoGemini || itemNormalizado?.ano || '';
     const finalSelo = itemNormalizado?.seloPrensagem || '';
-    const finalCapa = itemNormalizado?.thumb || itemNormalizado?.cover || null;
+    const finalCapa = itemNormalizado?.cover || itemNormalizado?.thumb || null;
 
     return {
       artista: finalArtista,

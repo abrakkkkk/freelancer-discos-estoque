@@ -20,6 +20,18 @@ export default function LoteDiscogsModal({ item, onClose, onApplyResult }) {
     }
   }, [item]);
 
+  useEffect(() => {
+    if (!item) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [item, onClose]);
+
   if (!item) return null;
 
   const handleBuscar = async (e) => {
@@ -38,8 +50,8 @@ export default function LoteDiscogsModal({ item, onClose, onApplyResult }) {
   };
 
   return (
-    <div className="lote-fotos-modal-overlay">
-      <div className="lote-fotos-modal-content">
+    <div className="lote-fotos-modal-overlay" onClick={onClose}>
+      <div className="lote-fotos-modal-content" onClick={(e) => e.stopPropagation()}>
         <div className="lote-fotos-modal-header">
           <h3 className="lote-fotos-modal-title">Buscar no Discogs</h3>
           <button

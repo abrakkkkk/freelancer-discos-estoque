@@ -69,7 +69,7 @@ export default function DiscogsSearchSection({
             <button
               type="button"
               onClick={onOpenBarcodeScanner}
-              className="discogs-scanner-chip"
+              className="discogs-scanner-chip discogs-scanner-chip--mobile-only"
               title="Escanear código de barras (CDs e Vinis modernos)"
             >
               <FaBarcode size={14} /> Barras
@@ -79,7 +79,7 @@ export default function DiscogsSearchSection({
             <button
               type="button"
               onClick={onOpenOcrScanner}
-              className="discogs-scanner-chip"
+              className="discogs-scanner-chip discogs-scanner-chip--mobile-only"
               title="Ler código de catálogo com a câmera (ex: COLP, SMOFB, 6349)"
             >
               <MdDocumentScanner size={16} /> OCR

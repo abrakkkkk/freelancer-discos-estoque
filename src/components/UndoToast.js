@@ -2,84 +2,124 @@
 
 import { useUndo } from '@/contexts/UndoContext';
 import { MdUndo, MdClose } from 'react-icons/md';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export default function UndoToast() {
-  const { hasUndo, isUndoing, performUndo, clearUndo } = useUndo();
+  const { hasUndo, undoId, isUndoing, performUndo, clearUndo } = useUndo();
   const [visible, setVisible] = useState(hasUndo);
+  const [lastUndoId, setLastUndoId] = useState(undoId);
+  const [undoError, setUndoError] = useState(null);
+  const hideTimerRef = useRef(null);
+  const clearTimerRef = useRef(null);
 
-  if (hasUndo && !visible) {
+  const clearAllTimers = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+    if (clearTimerRef.current) {
+      clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDismiss = useCallback((delayMs = 30000) => {
+    clearAllTimers();
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      setVisible(false);
+      clearTimerRef.current = setTimeout(() => {
+        clearTimerRef.current = null;
+        clearUndo();
+      }, 300);
+    }, delayMs);
+  }, [clearAllTimers, clearUndo]);
+
+  if (hasUndo && undoId !== lastUndoId) {
+    setLastUndoId(undoId);
     setVisible(true);
+    setUndoError(null);
+  } else if (!hasUndo && visible) {
+    setVisible(false);
+    setUndoError(null);
   }
 
   useEffect(() => {
-    if (hasUndo) {
-      const timer = setTimeout(() => {
-        setVisible(false);
-        setTimeout(clearUndo, 300); // clear after fade out
-      }, 30000);
-      return () => clearTimeout(timer);
-    } else if (visible) {
-      setVisible(false);
+    if (!hasUndo) {
+      clearAllTimers();
+      return undefined;
     }
-  }, [hasUndo, clearUndo, visible]);
+    scheduleDismiss(30000);
+    return clearAllTimers;
+  }, [hasUndo, undoId, scheduleDismiss, clearAllTimers]);
+
+  const handleClose = () => {
+    clearAllTimers();
+    setVisible(false);
+    setUndoError(null);
+    clearTimerRef.current = setTimeout(() => {
+      clearTimerRef.current = null;
+      clearUndo();
+    }, 300);
+  };
+
+  const handleUndo = async () => {
+    setUndoError(null);
+    const result = await performUndo();
+    if (result && result.success === false) {
+      setUndoError(result.error?.message || 'Não foi possível desfazer a ação.');
+      scheduleDismiss(30000);
+    }
+  };
 
   if (!hasUndo && !visible) {
     return null;
   }
 
   return (
-    <div 
+    <div
       className={`undo-toast ${visible ? 'show' : ''}`}
+      role={undoError ? 'alert' : 'status'}
       style={{
-        position: 'fixed',
-        bottom: '80px',
-        left: '50%',
         transform: visible ? 'translateX(-50%) translateY(0)' : 'translateX(-50%) translateY(100px)',
         opacity: visible ? 1 : 0,
-        backgroundColor: 'var(--bg-card)',
-        border: '1px solid var(--border)',
-        boxShadow: '0 8px 30px rgba(0,0,0,0.12)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '12px 16px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '16px',
-        zIndex: 9999,
-        transition: 'transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease-out',
-        width: 'max-content',
-        maxWidth: '90vw'
       }}
     >
-      <span style={{ fontSize: '14px', fontWeight: 500 }}>
-        Ação realizada
-      </span>
-      
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-        <button 
-          className="btn btn-primary" 
-          style={{ 
-            display: 'flex', 
-            alignItems: 'center', 
-            gap: '6px', 
-            padding: '6px 12px', 
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+        <span style={{ fontSize: '14px', fontWeight: 500 }}>
+          Ação realizada
+        </span>
+        {undoError && (
+          <span style={{ fontSize: '12px', color: 'var(--danger, #f87171)', lineHeight: 1.3 }}>
+            {undoError}
+          </span>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '6px 12px',
             fontSize: '13px',
             borderRadius: 'var(--radius-sm)'
-          }} 
-          onClick={performUndo}
+          }}
+          onClick={handleUndo}
           disabled={isUndoing}
         >
-          <MdUndo size={16} /> 
+          <MdUndo size={16} />
           {isUndoing ? "Desfazendo..." : "Desfazer"}
         </button>
-        <button 
-          onClick={() => {
-            setVisible(false);
-            setTimeout(clearUndo, 300);
-          }}
-          style={{ 
-            background: 'none', 
-            border: 'none', 
+        <button
+          type="button"
+          onClick={handleClose}
+          style={{
+            background: 'none',
+            border: 'none',
             color: 'var(--text-muted)',
             cursor: 'pointer',
             padding: '4px',

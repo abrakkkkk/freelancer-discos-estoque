@@ -4,13 +4,23 @@ import { isValidSessionToken, SESSION_COOKIE } from '@/lib/auth-session';
 const PUBLIC_PATHS = new Set([
   '/login',
   '/manifest.webmanifest',
+  '/icon',
+  '/apple-icon',
   '/api/auth/session',
   '/api/auth/logout',
 ]);
 
+function isPublicPath(pathname) {
+  return (
+    PUBLIC_PATHS.has(pathname) ||
+    pathname.startsWith('/icon/') ||
+    pathname.startsWith('/apple-icon/')
+  );
+}
+
 export function proxy(req) {
   const { pathname } = req.nextUrl;
-  if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
+  if (isPublicPath(pathname)) return NextResponse.next();
 
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   if (isValidSessionToken(token)) return NextResponse.next();

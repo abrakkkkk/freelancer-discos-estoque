@@ -1,27 +1,27 @@
 import { parseRecognizedPrice } from './priceRecognition.mjs';
 
 export const COVER_PRIMARY_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-flash-lite-latest',
+  'gemini-4-helium',
+  'gemini-3.6-flash',
   'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
 ];
 
-export const COVER_ESCALATION_MODEL = 'gemini-4-helium';
+export const COVER_ESCALATION_MODEL = 'gemini-4-carbon';
 
 export const COVER_SYSTEM_PROMPT = `Identifique artista, título, ano e preço da capa de disco (vinil/CD).
-REGRAS:
-1. Use memória visual ou transcreva o texto exato da capa; NUNCA invente nomes.
-2. Coletânea ou trilha sonora de novela/filme = artista "Various".
-3. ETIQUETA DE PREÇO: Procure por uma etiqueta adesiva padrão branca (colada na capa ou no plástico) com preço escrito à mão.
-- Não existem valores quebrados ou centavos.
-- Os preços SEMPRE terminam em 0 ou 5 (raramente em 5; na grande maioria das vezes terminam em 0, por exemplo: 150, 120, 100, 50, 40, 20, e raramente 45). Use esse padrão para desambiguar a caligrafia manuscrita.
-- ATENÇÃO AO DÍGITO 1: à mão ele costuma ser só um traço vertical fino (às vezes com um pequeno gancho no topo) e é fácil de ignorar. Antes de responder, confira se há um traço à esquerda dos outros dígitos: "|50" é 150, "|20" é 120, "|00" é 100. Preços de três dígitos são comuns.
-- Retorne apenas um preço inteiro divisível por 5 no campo "preco" (ex: "150", "120", "50", "40", "20", "45"). Se não conseguir ler um valor que termine em 0 ou 5, deixe "preco": ""; nunca arredonde nem complete dígitos. Não confunda com números de catálogo ou preços gráficos da capa.
-4. Se incerto sobre a capa, deixe artista/titulo vazios e confianca "baixa".`;
+PASSO A PASSO:
+1. "leitura_capa": transcreva primeiro o texto impresso visível na capa (ou descreva a arte icônica se a capa não tiver texto).
+2. "leitura_etiqueta": procure uma etiqueta adesiva branca (na capa ou no plástico) com preço manuscrito e transcreva os traços/dígitos brutos que enxergar (ex: "|50", "120", "40", ou "" se não houver).
+3. "artista", "titulo", "ano": a partir de "leitura_capa" e da memória visual da capa oficial, separe artista e título com a grafia oficial (não confunda selo, gravadora, série ou faixa destaque com o título; NUNCA chute se não reconhecer). Coletânea ou trilha sonora de novela/filme = artista "Various".
+4. "preco": converta "leitura_etiqueta" sabendo que NÃO existem centavos e os preços SEMPRE terminam em 0 ou 5 (quase sempre em 0: 150, 120, 100, 80, 50, 40, 20; raramente 45). ATENÇÃO AO DÍGITO 1: à mão ele costuma ser apenas um traço vertical fino ("|") à esquerda — "|50" = "150", "|20" = "120", "|00" = "100". Se ilegível ou não terminar em 0/5, retorne ""; nunca arredonde nem use números gráficos impressos da capa.
+5. "confianca": "alta" só quando tiver certeza de artista/título; se incerto, deixe artista/titulo vazios e "baixa".`;
 
 export const COVER_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
+    leitura_capa: { type: 'STRING' },
+    leitura_etiqueta: { type: 'STRING' },
     artista: { type: 'STRING' },
     titulo: { type: 'STRING' },
     ano: { type: 'STRING' },
@@ -31,7 +31,24 @@ export const COVER_RESPONSE_SCHEMA = {
       enum: ['alta', 'media', 'baixa'],
     },
   },
-  required: ['artista', 'titulo', 'ano', 'preco', 'confianca'],
+  propertyOrdering: [
+    'leitura_capa',
+    'leitura_etiqueta',
+    'artista',
+    'titulo',
+    'ano',
+    'preco',
+    'confianca',
+  ],
+  required: [
+    'leitura_capa',
+    'leitura_etiqueta',
+    'artista',
+    'titulo',
+    'ano',
+    'preco',
+    'confianca',
+  ],
 };
 
 const VARIOUS_ARTIST_PATTERN = /^(v[aá]rios(\s+artistas)?|various(\s+artists)?|trilha\s+sonora(\s+original)?|soundtrack|ost|pantanal|salome|riacho\s+doce|roque\s+santeiro|cristiana\s+oliveira|mar[ií]lia\s+p[eê]ra|lu[ií]za\s+tom[eé]|regina\s+duarte)$/i;
@@ -63,6 +80,17 @@ export function getThinkingConfigForModel(model) {
   return null;
 }
 
+export function getMediaResolutionForModel(model) {
+  const name = String(model || '').toLowerCase();
+  if (name.includes('helium')) {
+    return 'MEDIA_RESOLUTION_MEDIUM';
+  }
+  if (name.startsWith('gemini-4-')) {
+    return 'MEDIA_RESOLUTION_HIGH';
+  }
+  return null;
+}
+
 export function buildCoverGeminiPayload({
   model,
   mimeType,
@@ -75,6 +103,11 @@ export function buildCoverGeminiPayload({
     temperature: 0,
     maxOutputTokens: 512,
   };
+
+  const mediaResolution = getMediaResolutionForModel(model);
+  if (mediaResolution) {
+    generationConfig.mediaResolution = mediaResolution;
+  }
 
   const thinkingConfig = getThinkingConfigForModel(model);
   if (thinkingConfig) {

@@ -7,7 +7,6 @@ import { FaMagnifyingGlass } from 'react-icons/fa6';
 import { LuZoomIn, LuZoomOut, LuRotateCw } from 'react-icons/lu';
 
 export default function OcrScannerModal({ isOpen, onClose, onScan }) {
-  const [stream, setStream] = useState(null);
   const [erroCamera, setErroCamera] = useState(null);
   const [processando, setProcessando] = useState(false);
   const [textoDetectado, setTextoDetectado] = useState('');
@@ -22,6 +21,10 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
   const fileInputRef = useRef(null);
   const audioCtxRef = useRef(null);
   const workerRef = useRef(null);
+  const streamRef = useRef(null);
+  const activeRef = useRef(false);
+  const cameraReqIdRef = useRef(0);
+  const closeRef = useRef(null);
 
   // Som suave de confirmação
   const playBeep = () => {
@@ -93,16 +96,22 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
   const startCamera = async (deviceId = null) => {
     setErroCamera(null);
     stopCamera();
+    const reqId = cameraReqIdRef.current;
 
     try {
       const constraints = {
-        video: deviceId 
+        video: deviceId
           ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
           : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
       };
 
       const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-      setStream(mediaStream);
+      if (!activeRef.current || reqId !== cameraReqIdRef.current) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      streamRef.current = mediaStream;
 
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
@@ -142,11 +151,12 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
 
       // Buscar câmeras disponíveis
       const devices = await navigator.mediaDevices.enumerateDevices();
+      if (!activeRef.current || reqId !== cameraReqIdRef.current) return;
       const videoDevices = devices.filter(d => d.kind === 'videoinput');
       setCameras(videoDevices);
       if (!deviceId && videoDevices.length > 0) {
-        const backCam = videoDevices.find(d => 
-          d.label.toLowerCase().includes('back') || 
+        const backCam = videoDevices.find(d =>
+          d.label.toLowerCase().includes('back') ||
           d.label.toLowerCase().includes('traseira') ||
           d.label.toLowerCase().includes('rear') ||
           d.label.toLowerCase().includes('environment')
@@ -154,6 +164,7 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
         setCameraIdAtiva(backCam ? backCam.deviceId : videoDevices[0].deviceId);
       }
     } catch (err) {
+      if (!activeRef.current || reqId !== cameraReqIdRef.current) return;
       console.error('Erro ao acessar câmera para OCR:', err);
       setErroCamera(
         err?.name === 'NotAllowedError'
@@ -164,8 +175,9 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
   };
 
   const alternarZoom = async () => {
-    if (!stream) return;
-    const track = stream.getVideoTracks()[0];
+    const currentStream = streamRef.current;
+    if (!currentStream) return;
+    const track = currentStream.getVideoTracks()[0];
     if (!track || !track.applyConstraints) return;
 
     const novoZoom = zoomAtual >= 1.8 ? 1 : Math.min(maxZoom, 2.0);
@@ -178,11 +190,26 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
   };
 
   const stopCamera = () => {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
+    cameraReqIdRef.current += 1;
+    const currentStream = streamRef.current;
+    streamRef.current = null;
+    if (currentStream) {
+      currentStream.getTracks().forEach((track) => track.stop());
+    }
+    if (videoRef.current && videoRef.current.srcObject) {
+      videoRef.current.srcObject = null;
     }
   };
+
+  const fecharScanner = () => {
+    activeRef.current = false;
+    stopCamera();
+    onClose();
+  };
+
+  useEffect(() => {
+    closeRef.current = fecharScanner;
+  });
 
   const toggleCamera = async () => {
     if (!cameras || cameras.length <= 1) return;
@@ -550,9 +577,10 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
     setProcessando(false);
 
     // Garante que o stream de vídeo continue tocando sem desconectar
-    if (stream && videoRef.current) {
+    const currentStream = streamRef.current;
+    if (currentStream && videoRef.current) {
       if (!videoRef.current.srcObject) {
-        videoRef.current.srcObject = stream;
+        videoRef.current.srcObject = currentStream;
       }
       try {
         await videoRef.current.play();
@@ -576,20 +604,35 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
 
   useEffect(() => {
     if (isOpen) {
+      activeRef.current = true;
       startCamera();
     } else {
+      activeRef.current = false;
       stopCamera();
     }
     return () => {
+      activeRef.current = false;
       stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="scanner-modal-overlay" onClick={() => { stopCamera(); onClose(); }}>
+    <div className="scanner-modal-overlay ocr-scanner-overlay" onClick={fecharScanner}>
       <div className="scanner-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="scanner-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -599,7 +642,7 @@ export default function OcrScannerModal({ isOpen, onClose, onScan }) {
           <button 
             type="button" 
             className="scanner-close-btn"
-            onClick={() => { stopCamera(); onClose(); }}
+            onClick={fecharScanner}
             title="Fechar"
           >
             <IoClose size={22} />

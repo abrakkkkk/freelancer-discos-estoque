@@ -55,7 +55,9 @@ export function useTouchGuardTap(onTap) {
 
   const onTouchEnd = (e) => {
     if (stateRef.current.ignore) {
-      stateRef.current.ignore = false;
+      if (e.touches.length === 0) {
+        stateRef.current.ignore = false;
+      }
       return;
     }
 

@@ -26,9 +26,26 @@ export function parseModelJson(text) {
   }
 }
 
-export function classifyAiError(message) {
-  if (typeof message !== 'string') return null;
-  if (/quota|429|RESOURCE_EXHAUSTED|rate_limit/.test(message)) return 'quota';
-  if (/timeout|aborted/.test(message)) return 'timeout';
+export function buildAiRequestSignal(clientSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return clientSignal ? AbortSignal.any([clientSignal, timeoutSignal]) : timeoutSignal;
+}
+
+export function classifyAiError(errorOrMessage) {
+  if (!errorOrMessage) return null;
+
+  if (typeof errorOrMessage === 'object') {
+    const status = Number(errorOrMessage.status);
+    if (status === 429) return 'quota';
+    if (status === 408 || status === 504) return 'timeout';
+    if (errorOrMessage.name === 'TimeoutError' || errorOrMessage.name === 'AbortError') return 'timeout';
+  }
+
+  const message = typeof errorOrMessage === 'string'
+    ? errorOrMessage
+    : (typeof errorOrMessage.message === 'string' ? errorOrMessage.message : '');
+
+  if (/quota|429|resource_exhausted|rate[_\s-]?limit/i.test(message)) return 'quota';
+  if (/timeout|timed\s*out|aborted/i.test(message)) return 'timeout';
   return null;
 }

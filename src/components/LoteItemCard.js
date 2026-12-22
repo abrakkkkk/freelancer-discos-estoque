@@ -4,6 +4,12 @@ import React from 'react';
 import { FaCamera, FaTrash, FaMagnifyingGlass } from 'react-icons/fa6';
 import { PiVinylRecord } from 'react-icons/pi';
 import { IoRefresh } from 'react-icons/io5';
+import {
+  lerPrecoInteiro,
+  mascararPrecoDigitado,
+  mensagemErroPreco,
+  normalizarPrecoNoBlur,
+} from '@/utils/priceInput.mjs';
 
 /**
  * Card individual de cada foto processada no lote de cadastro por fotos
@@ -21,6 +27,7 @@ export default function LoteItemCard({
   onSearchDiscogs,
 }) {
   const estaVazio = !item.titulo?.trim() && !item.artista?.trim();
+  const erroPreco = lerPrecoInteiro(item.preco).erro;
 
   return (
     <div className={`lote-fotos-card ${item.selecionado ? 'selected' : ''}`}>
@@ -148,9 +155,15 @@ export default function LoteItemCard({
             type="text"
             inputMode="numeric"
             value={item.preco || ''}
-            onChange={(e) => onUpdateField(item.id, 'preco', e.target.value)}
+            onChange={(e) => onUpdateField(item.id, 'preco', mascararPrecoDigitado(e.target.value))}
+            onBlur={() => {
+              const { texto } = normalizarPrecoNoBlur(item.preco);
+              if (texto !== (item.preco || '')) onUpdateField(item.id, 'preco', texto);
+            }}
+            aria-invalid={erroPreco ? 'true' : undefined}
             placeholder="Preço R$"
             className="lote-fotos-input-detail"
+            style={erroPreco ? { borderColor: 'var(--danger)' } : undefined}
           />
         </div>
         <div>
@@ -163,6 +176,11 @@ export default function LoteItemCard({
           />
         </div>
       </div>
+      {erroPreco && (
+        <span role="alert" style={{ color: 'var(--danger)', fontSize: '12px', display: 'block', marginTop: '6px' }}>
+          {mensagemErroPreco(erroPreco)}
+        </span>
+      )}
     </div>
   );
 }

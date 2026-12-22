@@ -3,7 +3,12 @@
 /**
  * Componente de paginação acessível e responsivo para o catálogo
  */
-export default function CatalogPagination({ pagina, totalPaginas, onPageChange }) {
+export default function CatalogPagination({
+  pagina,
+  totalPaginas,
+  onPageChange,
+  ariaLabel = 'Navegação entre páginas do catálogo',
+}) {
   if (totalPaginas <= 1) return null;
 
   const handlePaginaAnterior = () => {
@@ -34,7 +39,7 @@ export default function CatalogPagination({ pagina, totalPaginas, onPageChange }
   return (
     <nav
       className="paginationRow"
-      aria-label="Navegação entre páginas do catálogo"
+      aria-label={ariaLabel}
       style={{
         display: 'flex',
         justifyContent: 'center',

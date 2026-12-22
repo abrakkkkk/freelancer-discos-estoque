@@ -47,6 +47,20 @@ export function ReposicaoProvider({ children }) {
     }
   }, [tarefas, isLoaded]);
 
+  // Remove tarefas automaticamente quando uma saída é desfeita pelo UndoContext
+  useEffect(() => {
+    const handleRemoverPorUndo = (e) => {
+      const ids = e?.detail?.ids;
+      if (!Array.isArray(ids) || ids.length === 0) return;
+      const idSet = new Set(ids);
+      setTarefas((prev) =>
+        prev.filter((t) => !idSet.has(t.id) && !idSet.has(`${t.categoria}_${t.reserva?.id}`))
+      );
+    };
+    window.addEventListener('reposicao:remover', handleRemoverPorUndo);
+    return () => window.removeEventListener('reposicao:remover', handleRemoverPorUndo);
+  }, []);
+
   const adicionarTarefa = useCallback(({ itemSaida, reserva, totalReservas = 1, categoria = 'discos' }) => {
     if (!itemSaida || !reserva) return;
 
@@ -105,16 +119,26 @@ export function ReposicaoProvider({ children }) {
       1,
       `Ativação de cópia reserva para ${destinoLocal}`
     );
-    await itemService.promoteReplacement(
-      categoria,
-      reserva.id,
-      itemSaida.caixa,
-      itemSaida.loja,
-      movData,
-    );
+    try {
+      await itemService.promoteReplacement(
+        categoria,
+        reserva.id,
+        itemSaida.caixa,
+        itemSaida.loja,
+        movData,
+      );
+    } catch (err) {
+      if (String(err?.message || '').includes('A cópia reserva não está mais disponível')) {
+        setTarefas(prev => prev.filter(t => t.id !== id));
+      }
+      throw err;
+    }
 
-    // 3. Remover tarefa cumprida
+    // 3. Remover tarefa cumprida e avisar telas abertas
     setTarefas(prev => prev.filter(t => t.id !== id));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('estoque:atualizado', { detail: { categoria } }));
+    }
 
     return {
       success: true,

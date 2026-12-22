@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { readAiImage } from '@/lib/ai-image';
-import { classifyAiError, extractGeminiText, geminiGenerateUrl, getGeminiKeys, parseModelJson } from '@/lib/gemini';
+import { buildAiRequestSignal, classifyAiError, extractGeminiText, geminiGenerateUrl, getGeminiKeys, parseModelJson } from '@/lib/gemini';
 import {
   COVER_ESCALATION_MODEL,
   COVER_PRIMARY_MODELS,
@@ -74,15 +74,17 @@ export async function POST(request) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: buildAiRequestSignal(request.signal, timeoutMs),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const durationMs = Date.now() - t0;
 
       if (!res.ok) {
         const errMsg = data.error?.message || `HTTP ${res.status}`;
         console.warn(`[Cover] ${model} falhou em ${durationMs}ms (${res.status}): ${errMsg}`);
-        throw new Error(errMsg);
+        const err = new Error(errMsg);
+        err.status = res.status;
+        throw err;
       }
 
       const text = extractGeminiText(data);
@@ -96,15 +98,26 @@ export async function POST(request) {
 
       for (const key of geminiKeys) {
         for (const model of models) {
+          if (request.signal?.aborted) {
+            const abortErr = new Error('Requisição cancelada pelo cliente');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
           try {
             return await callGeminiModel(model, key, timeoutMs);
           } catch (err) {
             lastErr = err;
+            if (request.signal?.aborted) {
+              throw err;
+            }
             console.warn(`[Cover] Falha em ${model} (key ...${key.slice(-6)}): ${err.message}`);
-            const msg = (err.message || '').toLowerCase();
-            if (msg.includes('429') || msg.includes('quota') || msg.includes('resource_exhausted')) {
-              console.warn(`[Cover] Cota esgotada na chave ...${key.slice(-6)}, alternando para próxima chave`);
+            const kind = classifyAiError(err);
+            if (err.status === 401 || err.status === 403) {
+              console.warn(`[Cover] Chave ...${key.slice(-6)} rejeitada (${err.status}), alternando para próxima chave`);
               break;
+            }
+            if (kind === 'quota') {
+              console.warn(`[Cover] Cota atingida em ${model} (key ...${key.slice(-6)}), tentando próximo modelo`);
             }
           }
         }
@@ -119,15 +132,18 @@ export async function POST(request) {
       primaryAttempt = await tryGeminiModels(COVER_PRIMARY_MODELS, PRIMARY_TIMEOUT_MS);
       console.log(`[Cover Recognition] Sucesso com ${primaryAttempt.model} em ${primaryAttempt.durationMs}ms`);
     } catch (err) {
-      lastError = err.message;
+      lastError = err;
+      if (request.signal?.aborted) {
+        return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
+      }
       console.warn('[Cover] Gemini falhou em todas as tentativas primárias:', err.message);
     }
 
     if (!primaryAttempt) {
-      console.error('Falha na análise visual:', lastError);
+      console.error('Falha na análise visual:', lastError?.message || lastError);
       const errorKind = classifyAiError(lastError);
 
-      let friendlyError = `Falha na análise da capa: ${lastError || 'Serviço indisponível'}`;
+      let friendlyError = `Falha na análise da capa: ${lastError?.message || 'Serviço indisponível'}`;
       let statusCode = 502;
       if (errorKind === 'quota') {
         friendlyError = 'Limite temporário de requisições da IA atingido. Aguarde alguns instantes e tente novamente.';
@@ -160,6 +176,9 @@ export async function POST(request) {
         finalResult = pickBestCoverResult(primaryResult, escalatedResult);
         rawForLog = escalatedAttempt.text;
       } catch (err) {
+        if (request.signal?.aborted) {
+          return Response.json({ success: false, error: 'Requisição cancelada.' }, { status: 499 });
+        }
         console.warn(`[Cover] Escalonamento para ${COVER_ESCALATION_MODEL} falhou: ${err.message}`);
       }
     }

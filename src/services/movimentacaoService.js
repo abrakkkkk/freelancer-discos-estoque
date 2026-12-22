@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import { createMovementPayload as buildMovementPayload, getMovementForeignKey } from '@/utils/movementPayload.mjs';
+import { comporObservacao } from '@/utils/prensagemTag.mjs';
 
 /**
  * Retorna a data de corte em formato ISO para o período especificado
@@ -30,14 +31,15 @@ function calcularDataInicioPeriodo(filtroPeriodo) {
 }
 
 export const movimentacaoService = {
-  async addObservation(category, itemId, observation) {
+  async addObservation(category, itemId, observation, tagAtual = '') {
     const foreignKey = getMovementForeignKey(category);
+    const observacaoItem = comporObservacao(tagAtual, observation);
 
     const { data, error } = await supabase.rpc('stock_write_transaction', {
       p_action: 'add_observation',
       p_category: category,
       p_item_id: itemId,
-      p_payload: { observacao: observation },
+      p_payload: { observacao: observacaoItem },
       p_observation: { [foreignKey]: itemId, observacao: observation },
     });
     if (error) throw error;
@@ -56,17 +58,21 @@ export const movimentacaoService = {
   },
 
   /**
-   * Busca histórico de movimentações com paginação automática e filtros de período, tipo e loja
+   * Busca histórico de movimentações com paginação automática e filtros de período, tipo e loja.
+   * O array retornado expõe as propriedades não enumeráveis `truncated` (boolean) e `limit` (number).
    */
   async fetchMovimentacoes(filtroPeriodo = 'semana', filtroTipoMov = '', filtroLoja = '') {
     const dataInicioFiltro = calcularDataInicioPeriodo(filtroPeriodo);
-    const limiteMaximoLinhas = filtroPeriodo === 'todos' ? 3000 : 5000;
+    const limiteMaximoLinhas = filtroPeriodo === 'todos' ? 10000 : 5000;
+    const limiteScanLinhas = Math.max(limiteMaximoLinhas * 4, 20000);
     const tamanhoPagina = 1000;
 
-    let registrosCompletos = [];
+    const registrosFiltrados = [];
+    let totalLidos = 0;
     let offset = 0;
+    let truncated = false;
 
-    while (registrosCompletos.length < limiteMaximoLinhas) {
+    while (true) {
       let query = supabase
         .from('movimentacoes')
         .select(`
@@ -77,6 +83,7 @@ export const movimentacaoService = {
           vhs ( titulo, loja, caixa )
         `)
         .order('criado_em', { ascending: false })
+        .order('id', { ascending: false })
         .range(offset, offset + tamanhoPagina - 1);
 
       if (dataInicioFiltro) {
@@ -91,22 +98,37 @@ export const movimentacaoService = {
       if (error) throw error;
       if (!paginaRegistros || paginaRegistros.length === 0) break;
 
-      registrosCompletos = registrosCompletos.concat(paginaRegistros);
-      if (paginaRegistros.length < tamanhoPagina) break;
+      totalLidos += paginaRegistros.length;
+
+      // Filtra por loja antes de aplicar o corte para não truncar registros da loja selecionada
+      const candidatos = filtroLoja
+        ? paginaRegistros.filter((movimentacao) => {
+            const itemRelacionado =
+              movimentacao.discos || movimentacao.dvds || movimentacao.cds || movimentacao.vhs;
+            return itemRelacionado && itemRelacionado.loja === filtroLoja;
+          })
+        : paginaRegistros;
+
+      for (const registro of candidatos) {
+        if (registrosFiltrados.length >= limiteMaximoLinhas) {
+          truncated = true;
+          break;
+        }
+        registrosFiltrados.push(registro);
+      }
+
+      if (truncated || paginaRegistros.length < tamanhoPagina) break;
+      if (totalLidos >= limiteScanLinhas) {
+        truncated = true;
+        break;
+      }
 
       offset += tamanhoPagina;
     }
 
-    // Filtragem em memória para loja devido à complexidade de joins dinâmicos do Supabase
-    if (filtroLoja) {
-      return registrosCompletos.filter((movimentacao) => {
-        const itemRelacionado =
-          movimentacao.discos || movimentacao.dvds || movimentacao.cds || movimentacao.vhs;
-        return itemRelacionado && itemRelacionado.loja === filtroLoja;
-      });
-    }
-
-    return registrosCompletos;
+    Object.defineProperty(registrosFiltrados, 'truncated', { value: truncated, enumerable: false });
+    Object.defineProperty(registrosFiltrados, 'limit', { value: limiteMaximoLinhas, enumerable: false });
+    return registrosFiltrados;
   },
 
   /**

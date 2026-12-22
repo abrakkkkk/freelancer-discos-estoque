@@ -4,6 +4,9 @@ import { normalizeVariousQuery } from '@/utils/stringUtils';
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_SIZE = 300;
 const FETCH_TIMEOUT_MS = 12000;
+const BARCODE_CACHE_CONTROL = 'private, max-age=86400';
+const SEARCH_CACHE_CONTROL = 'private, max-age=3600';
+const NO_STORE_CACHE_CONTROL = 'no-store';
 const memoryCache = new Map();
 
 function normalizeCatno(str) {
@@ -29,10 +32,38 @@ function setToCache(key, data) {
   memoryCache.set(key, { timestamp: Date.now(), data });
 }
 
-function fetchDiscogsSearch(params, headers) {
+function buildSignal(clientSignal) {
+  const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  return clientSignal ? AbortSignal.any([clientSignal, timeoutSignal]) : timeoutSignal;
+}
+
+function classifyDiscogsFailure(resp, err) {
+  if (resp && !resp.ok) {
+    if (resp.status === 429) {
+      return { status: 429, error: 'Limite de requisições do Discogs atingido.' };
+    }
+    if (resp.status === 504) {
+      return { status: 504, error: 'Tempo limite excedido ao consultar o Discogs.' };
+    }
+    return { status: 502, error: 'Falha ao consultar o Discogs.' };
+  }
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+    return { status: 504, error: 'Tempo limite excedido ao consultar o Discogs.' };
+  }
+  return { status: 502, error: 'Falha ao consultar o Discogs.' };
+}
+
+function noStoreError(failure) {
+  return Response.json(
+    { error: failure.error },
+    { status: failure.status, headers: { 'Cache-Control': NO_STORE_CACHE_CONTROL } }
+  );
+}
+
+function fetchDiscogsSearch(params, headers, clientSignal) {
   return fetch(discogsSearchUrl({ per_page: 15, ...params }), {
     headers,
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: buildSignal(clientSignal),
   });
 }
 
@@ -52,27 +83,34 @@ export async function GET(request) {
     return Response.json(cached, {
       headers: {
         'X-Cache': 'HIT',
-        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+        'Cache-Control': barcode ? BARCODE_CACHE_CONTROL : SEARCH_CACHE_CONTROL,
       }
     });
   }
 
   const headers = getDiscogsHeaders();
   if (!headers) {
-    return Response.json({ error: 'Discogs credentials not configured' }, { status: 500 });
+    return Response.json(
+      { error: 'Discogs credentials not configured' },
+      { status: 500, headers: { 'Cache-Control': NO_STORE_CACHE_CONTROL } }
+    );
   }
 
   try {
     if (barcode) {
-      const response = await fetchDiscogsSearch({ barcode: barcode.replace(/[^0-9A-Za-z]/g, '') }, headers);
+      const response = await fetchDiscogsSearch(
+        { barcode: barcode.replace(/[^0-9A-Za-z]/g, '') },
+        headers,
+        request.signal
+      );
       if (!response.ok) {
-        return Response.json({ error: 'Failed to fetch from Discogs' }, { status: response.status });
+        return noStoreError(classifyDiscogsFailure(response, null));
       }
       const data = await response.json();
       setToCache(cacheKey, data);
       return Response.json(data, {
         headers: {
-          'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800'
+          'Cache-Control': BARCODE_CACHE_CONTROL,
         }
       });
     }
@@ -81,27 +119,34 @@ export async function GET(request) {
     const normQuery = normalizeCatno(cleanQ);
     const isCatnoSearch = !!catnoParam || /\d/.test(cleanQ);
 
+    const primaryParams = catnoParam ? { catno: cleanQ } : { q: cleanQ };
+    const fallbackParams = catnoParam ? { q: cleanQ } : { catno: cleanQ };
+
     let primaryRes = null;
     try {
-      const resp = await fetchDiscogsSearch({ q: cleanQ }, headers);
-      if (resp.ok) {
-        primaryRes = await resp.json();
+      const resp = await fetchDiscogsSearch(primaryParams, headers, request.signal);
+      if (!resp.ok) {
+        return noStoreError(classifyDiscogsFailure(resp, null));
       }
+      primaryRes = await resp.json();
     } catch (e) {
       console.warn('[Discogs] Erro na busca primária:', e.message);
+      return noStoreError(classifyDiscogsFailure(null, e));
     }
 
     let results = primaryRes?.results || [];
 
     if (results.length === 0 && isCatnoSearch) {
       try {
-        const fbResp = await fetchDiscogsSearch({ catno: cleanQ }, headers);
-        if (fbResp.ok) {
-          const fbData = await fbResp.json();
-          results = fbData?.results || [];
+        const fbResp = await fetchDiscogsSearch(fallbackParams, headers, request.signal);
+        if (!fbResp.ok) {
+          return noStoreError(classifyDiscogsFailure(fbResp, null));
         }
+        const fbData = await fbResp.json();
+        results = fbData?.results || [];
       } catch (e) {
-        console.warn('[Discogs] Erro no fallback de catno:', e.message);
+        console.warn('[Discogs] Erro no fallback:', e.message);
+        return noStoreError(classifyDiscogsFailure(null, e));
       }
     }
 
@@ -135,11 +180,11 @@ export async function GET(request) {
 
     return Response.json(payload, {
       headers: {
-        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400'
+        'Cache-Control': SEARCH_CACHE_CONTROL,
       }
     });
   } catch (error) {
     console.error('Discogs Fetch Error:', error);
-    return Response.json({ error: 'Internal Server Error' }, { status: 500 });
+    return noStoreError(classifyDiscogsFailure(null, error));
   }
 }

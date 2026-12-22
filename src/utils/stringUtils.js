@@ -130,14 +130,14 @@ const MUSIC_STOP_WORDS = new Set([
 const SEARCH_NOISE = /[-–—:()/\_\\*~!?[\]+"',.;&]/g;
 
 const ACCENT_CLASSES = {
-  a: '[aáàâãäÁÀÂÃÄ]',
-  e: '[eéèêëÉÈÊË]',
-  i: '[iíìîïÍÌÎÏ]',
-  o: '[oóòôõöÓÒÔÕÖ]',
-  u: '[uúùûüÚÙÛÜ]',
-  c: '[cçÇ]',
-  n: '[nñÑ]',
-  y: '[yýÿÝ]',
+  a: '[aáàâãä]',
+  e: '[eéèêë]',
+  i: '[iíìîï]',
+  o: '[oóòôõö]',
+  u: '[uúùûü]',
+  c: '[cç]',
+  n: '[nñ]',
+  y: '[yýÿ]',
 };
 
 export function accentInsensitivePattern(palavra) {
@@ -153,7 +153,8 @@ export function extractSearchTokens(queryStr) {
   if (!queryStr) return { allWords: [], contentWords: [], effectiveWords: [], accentedWords: [] };
 
   const allWords = normalizeForMatch(queryStr).split(' ').filter(Boolean);
-  const contentWords = allWords.filter(w => !MUSIC_STOP_WORDS.has(w) && w.length >= 2);
+  // Números de 1 dígito contam ("Vol. 2", "Led Zeppelin 4"); letras soltas continuam ignoradas.
+  const contentWords = allWords.filter(w => !MUSIC_STOP_WORDS.has(w) && (w.length >= 2 || /^\d$/.test(w)));
   const effectiveWords = contentWords.length > 0 ? contentWords : allWords;
   const accentedWords = queryStr
     .normalize('NFC')

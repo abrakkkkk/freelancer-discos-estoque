@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { MdCheckCircle, MdLayers } from 'react-icons/md';
+import { formatCaixa } from '@/utils/stringUtils';
 
 export default function ReposicaoModal({
   isOpen,
@@ -155,7 +156,7 @@ export default function ReposicaoModal({
             }}
           >
             <span style={{ color: '#a1a1aa' }}>
-              Localização atual: <strong style={{ color: '#fff' }}>{reserva?.caixa ? `Caixa ${reserva.caixa}` : 'Sem caixa'}</strong>
+              Localização atual: <strong style={{ color: '#fff' }}>{reserva?.caixa ? formatCaixa(reserva.caixa, reserva.loja) : 'Sem caixa'}</strong>
               {reserva?.loja ? ` (${reserva.loja})` : ''}
             </span>
             {reserva?.preco && (
@@ -168,7 +169,7 @@ export default function ReposicaoModal({
 
         <p style={{ fontSize: '13px', color: '#d4d4d8', margin: '0 0 20px 0', lineHeight: 1.4 }}>
           Deseja ativar esta cópia <strong>inativa</strong> e colocá-la na{' '}
-          <strong>{itemSaida?.caixa ? `Caixa ${itemSaida.caixa}` : 'mesma caixa'}</strong>?
+          <strong>{itemSaida?.caixa ? formatCaixa(itemSaida.caixa, itemSaida.loja) : 'mesma caixa'}</strong>?
         </p>
 
         {/* Botões de Ação */}
@@ -197,7 +198,7 @@ export default function ReposicaoModal({
             }}
           >
             <MdCheckCircle size={18} />
-            {isRepondo ? 'Repondo...' : `Repor Agora na ${itemSaida?.caixa ? `Caixa ${itemSaida.caixa}` : 'Caixa'}`}
+            {isRepondo ? 'Repondo...' : `Repor Agora na ${itemSaida?.caixa ? formatCaixa(itemSaida.caixa, itemSaida.loja) : 'Caixa'}`}
           </button>
 
           <button

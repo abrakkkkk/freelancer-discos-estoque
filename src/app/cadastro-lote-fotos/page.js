@@ -6,6 +6,7 @@ import { FaCamera } from 'react-icons/fa6';
 import { MdCheckCircle } from 'react-icons/md';
 
 import { useCaixas } from '@/hooks/useCaixas';
+import { useMobileLeaveConfirm } from '@/hooks/useMobileLeaveConfirm';
 import { useStore } from '@/contexts/StoreContext';
 import { itemService } from '@/services/itemService';
 import { movimentacaoService } from '@/services/movimentacaoService';
@@ -13,6 +14,13 @@ import { loteFotosService } from '@/services/loteFotosService';
 import { parseDiscogsItem } from '@/utils/discogsClient';
 import { normalizeCaixa } from '@/utils/stringUtils';
 import { prepararFoto } from '@/utils/imageUtils';
+import {
+  formatarPrecoInteiro,
+  lerPrecoInteiro,
+  mascararPrecoDigitado,
+  mensagemErroPreco,
+} from '@/utils/priceInput.mjs';
+import { montarTagPrensagem } from '@/utils/prensagemTag.mjs';
 import { CATEGORY_IDS, SEM_CAPA } from '@/constants/config';
 
 import AlertMessage from '@/components/AlertMessage';
@@ -20,6 +28,13 @@ import LoteConfigCard from '@/components/LoteConfigCard';
 import LoteActionsBar from '@/components/LoteActionsBar';
 import LoteItemCard from '@/components/LoteItemCard';
 import LoteDiscogsModal from '@/components/LoteDiscogsModal';
+
+function normalizarPrecoInicial(valor) {
+  if (valor === null || valor === undefined || valor === '') return '';
+  const { preco, erro } = lerPrecoInteiro(valor);
+  if (!erro) return preco === null ? '' : formatarPrecoInteiro(preco);
+  return mascararPrecoDigitado(valor);
+}
 
 export default function CadastroLoteFotos() {
   const { activeStore } = useStore();
@@ -47,12 +62,15 @@ export default function CadastroLoteFotos() {
 
   const fileInputRef = useRef(null);
 
-  // Sincroniza loja padrão se mudar o contexto global
+  // Protege contra saída acidental no mobile enquanto houver fotos não salvas
+  useMobileLeaveConfirm(itens.length > 0);
+
+  // Sincroniza loja padrão sempre que a loja global mudar
   useEffect(() => {
-    if (activeStore && !loja) {
+    if (activeStore) {
       setLoja(activeStore);
     }
-  }, [activeStore, loja]);
+  }, [activeStore]);
 
   // Auto-dismiss de feedback
   useEffect(() => {
@@ -64,7 +82,7 @@ export default function CadastroLoteFotos() {
   }, [sucessoFinal]);
 
   useEffect(() => {
-    if (!mensagem) return;
+    if (!mensagem || mensagem.tipo === 'error') return;
     const timer = setTimeout(() => {
       setMensagem(null);
     }, 5000);
@@ -118,7 +136,7 @@ export default function CadastroLoteFotos() {
             artista: dadosEnriquecidos.artista || it.artista,
             titulo: dadosEnriquecidos.titulo || it.titulo,
             ano: dadosEnriquecidos.ano || it.ano,
-            preco: (dadosGemini?.preco ? String(dadosGemini.preco) : it.preco) || '',
+            preco: (dadosGemini?.preco ? normalizarPrecoInicial(dadosGemini.preco) : it.preco) || '',
             selo: dadosEnriquecidos.selo || it.selo,
             capaUrl: dadosEnriquecidos.capaUrl || it.capaUrl,
             confianca,
@@ -222,7 +240,7 @@ export default function CadastroLoteFotos() {
           artista: dadosEnriquecidos.artista,
           titulo: dadosEnriquecidos.titulo,
           ano: dadosEnriquecidos.ano,
-          preco: (dadosGemini?.preco ? String(dadosGemini.preco) : precoPadrao) || '',
+          preco: (dadosGemini?.preco ? normalizarPrecoInicial(dadosGemini.preco) : precoPadrao) || '',
           caixa: caixaPadrao || '',
           selo: dadosEnriquecidos.selo,
           capaUrl: dadosEnriquecidos.capaUrl,
@@ -328,7 +346,7 @@ export default function CadastroLoteFotos() {
             titulo: itemNormalizado.titulo || item.titulo,
             ano: itemNormalizado.ano || item.ano,
             selo: itemNormalizado.seloPrensagem || item.selo,
-            capaUrl: itemNormalizado.thumb || itemNormalizado.cover || item.capaUrl,
+            capaUrl: itemNormalizado.cover || itemNormalizado.thumb || item.capaUrl,
             confianca: 'alta',
             selecionado: true,
           };
@@ -347,12 +365,18 @@ export default function CadastroLoteFotos() {
       return setMensagem({ tipo: 'error', texto: 'Nenhum disco selecionado com título preenchido.' });
     }
 
+    if (!loja) {
+      return setMensagem({ tipo: 'error', texto: 'Selecione uma loja antes de cadastrar.' });
+    }
+
     setIsSalvando(true);
     setProgressoSalvar({ atual: 0, total: aprovados.length });
     setMensagem(null);
+    setSucessoFinal(null);
 
     let salvosCount = 0;
     const idsSalvos = [];
+    const falhas = [];
 
     for (let i = 0; i < aprovados.length; i++) {
       setProgressoSalvar({ atual: i + 1, total: aprovados.length });
@@ -364,13 +388,37 @@ export default function CadastroLoteFotos() {
           : caixaPadrao
           ? normalizeCaixa(caixaPadrao, loja)
           : null;
-        const precoNumerico = Number(String(item.preco || '0').replace(/\D/g, '')) || 0;
 
-        let observacaoFinal = null;
-        if (item.selo?.trim() || item.ano?.trim()) {
-          const tagPrensagem = [item.selo?.trim(), item.ano?.trim()].filter(Boolean).join(' • ');
-          if (tagPrensagem) observacaoFinal = `[${tagPrensagem}]`;
+        let precoNumerico = null;
+        let erroPrecoItem = null;
+        if (String(item.preco ?? '').trim()) {
+          const infoItem = lerPrecoInteiro(item.preco);
+          if (infoItem.erro) {
+            erroPrecoItem = mensagemErroPreco(infoItem.erro);
+          } else {
+            precoNumerico = infoItem.preco;
+          }
+        } else if (String(precoPadrao ?? '').trim()) {
+          const infoPadrao = lerPrecoInteiro(precoPadrao);
+          if (infoPadrao.erro) {
+            erroPrecoItem = `preço padrão inválido (${mensagemErroPreco(infoPadrao.erro)})`;
+          } else {
+            precoNumerico = infoPadrao.preco;
+          }
         }
+
+        if (erroPrecoItem || !(precoNumerico > 0)) {
+          falhas.push({
+            item,
+            motivo: erroPrecoItem || 'sem preço',
+          });
+          continue;
+        }
+
+        const observacaoFinal =
+          tipo === CATEGORY_IDS.DISCOS && item.selo?.trim()
+            ? montarTagPrensagem(item.selo, item.ano)
+            : null;
 
         const payloadItem = {
           titulo: item.titulo.trim(),
@@ -396,18 +444,47 @@ export default function CadastroLoteFotos() {
         salvosCount++;
         idsSalvos.push(item.id);
       } catch (err) {
-        console.error(`Erro ao cadastrar disco ${item.titulo}:`, err);
+        console.error(`Erro ao cadastrar item ${item.titulo}:`, err);
+        falhas.push({
+          item,
+          motivo: err?.message || 'erro ao salvar',
+        });
       }
     }
 
     setIsSalvando(false);
     setItens((prev) => prev.filter((item) => !idsSalvos.includes(item.id)));
     const restantes = itens.length - salvosCount;
-    setSucessoFinal(
-      restantes > 0
-        ? `${salvosCount} disco(s) cadastrado(s) com sucesso na ${loja}! (${restantes} foto(s) pendente(s) continuam na lista).`
-        : `${salvosCount} disco(s) cadastrado(s) com sucesso na ${loja}!`
-    );
+    const resumoFalhas =
+      falhas
+        .slice(0, 5)
+        .map((f) => `${f.item.titulo?.trim() || 'Sem título'} (${f.motivo})`)
+        .join('; ') + (falhas.length > 5 ? ` e mais ${falhas.length - 5}` : '');
+
+    if (salvosCount === 0) {
+      setSucessoFinal(null);
+      setMensagem({
+        tipo: 'error',
+        texto:
+          falhas.length > 0
+            ? `Nenhum item cadastrado. ${falhas.length} falha(s): ${resumoFalhas}.`
+            : 'Nenhum item foi cadastrado.',
+      });
+    } else if (falhas.length > 0) {
+      setSucessoFinal(
+        `${salvosCount} item(ns) cadastrado(s) na ${loja}! (${restantes} pendente(s) na lista).`
+      );
+      setMensagem({
+        tipo: 'error',
+        texto: `${falhas.length} item(ns) não salvo(s): ${resumoFalhas}.`,
+      });
+    } else {
+      setSucessoFinal(
+        restantes > 0
+          ? `${salvosCount} item(ns) cadastrado(s) com sucesso na ${loja}! (${restantes} foto(s) não selecionada(s) continuam na lista).`
+          : `${salvosCount} item(ns) cadastrado(s) com sucesso na ${loja}!`
+      );
+    }
   };
 
   const totalSelecionados = itens.filter((i) => i.selecionado).length;

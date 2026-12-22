@@ -19,7 +19,6 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
   const modoPadrao = handleRecognizedCallback ? 'reconhecer' : 'propria';
   const [modo, setModo] = useState(modoPadrao);
   const fotoPropria = modo === 'propria';
-  const [stream, setStream] = useState(null);
   const [erro, setErro] = useState(null);
   const [processando, setProcessando] = useState(false);
   const [fotoPreview, setFotoPreview] = useState(null);
@@ -39,6 +38,10 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
   const audioCtxRef = useRef(null);
   const recognitionRequestRef = useRef(null);
   const pendingImageRef = useRef(null);
+  const streamRef = useRef(null);
+  const activeRef = useRef(false);
+  const cameraReqIdRef = useRef(0);
+  const fecharScannerRef = useRef(null);
 
   // Som suave de confirmação ao reconhecer
   const playBeep = () => {
@@ -68,6 +71,7 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
   const startCamera = async (deviceId = null) => {
     setErro(null);
     stopCamera();
+    const reqId = cameraReqIdRef.current;
 
     try {
       // Constraints otimizadas: sem min restritivo para abertura instantânea e sem lag no hardware
@@ -80,7 +84,12 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
       };
 
       const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-      setStream(mediaStream);
+      if (!activeRef.current || reqId !== cameraReqIdRef.current) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      streamRef.current = mediaStream;
 
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
@@ -127,6 +136,7 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
       // Enumeração assíncrona de câmeras em background para não travar a abertura inicial
       if (navigator.mediaDevices.enumerateDevices) {
         navigator.mediaDevices.enumerateDevices().then(devices => {
+          if (!activeRef.current || reqId !== cameraReqIdRef.current) return;
           const videoDevices = devices.filter(d => d.kind === 'videoinput');
           setCameras(videoDevices);
           if (!deviceId && videoDevices.length > 0) {
@@ -140,16 +150,22 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
         }).catch(() => {});
       }
     } catch (err) {
+      if (!activeRef.current || reqId !== cameraReqIdRef.current) return;
       console.error('Erro ao acessar a câmera:', err);
       setErro('Não foi possível acessar a câmera. Verifique as permissões do navegador.');
     }
   };
 
   const stopCamera = () => {
+    cameraReqIdRef.current += 1;
     setTorchOn(false);
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
+    const currentStream = streamRef.current;
+    streamRef.current = null;
+    if (currentStream) {
+      currentStream.getTracks().forEach((track) => track.stop());
+    }
+    if (videoRef.current && videoRef.current.srcObject) {
+      videoRef.current.srcObject = null;
     }
   };
 
@@ -164,7 +180,7 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
 
   const applyZoom = async (level) => {
     try {
-      const track = stream?.getVideoTracks?.()[0];
+      const track = streamRef.current?.getVideoTracks?.()[0];
       if (track && track.applyConstraints) {
         await track.applyConstraints({ advanced: [{ zoom: level }] });
         setZoomLevel(level);
@@ -176,7 +192,7 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
 
   const toggleTorch = async () => {
     try {
-      const track = stream?.getVideoTracks?.()[0];
+      const track = streamRef.current?.getVideoTracks?.()[0];
       if (track && track.applyConstraints) {
         const next = !torchOn;
         await track.applyConstraints({ advanced: [{ torch: next }] });
@@ -187,9 +203,9 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
     }
   };
 
-  const triggerFocus = async (e) => {
+  const triggerFocus = async () => {
     try {
-      const track = stream?.getVideoTracks?.()[0];
+      const track = streamRef.current?.getVideoTracks?.()[0];
       if (track && track.applyConstraints) {
         const capabilities = track.getCapabilities ? track.getCapabilities() : {};
         if (capabilities.focusMode && capabilities.focusMode.includes('continuous')) {
@@ -245,13 +261,6 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
     return { base64 };
   };
 
-  const fecharScanner = () => {
-    recognitionRequestRef.current?.abort();
-    recognitionRequestRef.current = null;
-    liberarImagemPendente(pendingImageRef.current, true);
-    onClose();
-  };
-
   const liberarImagemPendente = (pending, clearSource = false) => {
     if (!pending) return;
     pending.image.onload = null;
@@ -260,6 +269,19 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
     URL.revokeObjectURL(pending.url);
     if (pendingImageRef.current === pending) pendingImageRef.current = null;
   };
+
+  const fecharScanner = () => {
+    activeRef.current = false;
+    stopCamera();
+    recognitionRequestRef.current?.abort();
+    recognitionRequestRef.current = null;
+    liberarImagemPendente(pendingImageRef.current, true);
+    onClose();
+  };
+
+  useEffect(() => {
+    fecharScannerRef.current = fecharScanner;
+  });
 
   const enviarParaReconhecimento = async (base64Image) => {
     setProcessando(true);
@@ -402,16 +424,33 @@ export default function CoverScannerModal({ isOpen, onClose, onRecognized, onCov
 
   useEffect(() => {
     if (isOpen) {
+      activeRef.current = true;
       setModo(modoPadrao);
       setFotoPreview(null);
       setErro(null);
       setProcessando(false);
       startCamera();
     } else {
+      activeRef.current = false;
       stopCamera();
     }
-    return () => stopCamera();
+    return () => {
+      activeRef.current = false;
+      stopCamera();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        fecharScannerRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
   useEffect(() => () => {

@@ -16,6 +16,10 @@ const stockWriteCountMigration = await readFile(
   new URL('../../supabase/migrations/20261022_fix_stock_write_counts.sql', import.meta.url),
   'utf8'
 );
+const prensagemUndoBulkMigration = await readFile(
+  new URL('../../supabase/migrations/20261219_fix_prensagem_undo_bulk.sql', import.meta.url),
+  'utf8'
+);
 
 let database;
 
@@ -69,6 +73,11 @@ async function createSchema() {
   await database.exec(atomicStockMigration);
   await database.exec(dynamicRowCheckMigration);
   await database.exec(stockWriteCountMigration);
+  await database.exec(prensagemUndoBulkMigration);
+  // Re-apply idempotent fix migrations a second time to verify no RAISE EXCEPTION
+  await database.exec(dynamicRowCheckMigration);
+  await database.exec(stockWriteCountMigration);
+  await database.exec(prensagemUndoBulkMigration);
 }
 
 async function writeStock(action, category, options = {}) {
@@ -234,5 +243,90 @@ describe('stock_write_transaction SQL migration', { concurrency: false }, () => 
     assert.equal(promoted[0].loja, 'Loja 2');
     assert.equal(movements.length, 1);
     assert.equal(movements[0].tipo, 'entrada');
+  });
+
+  it('preserves [Selo • Ano] prefix when deleting observations', async () => {
+    const created = await writeStock('create', 'discos', {
+      payload: { titulo: 'Prensagem', ativo: true, observacao: '[WEA • 1989] Primeira nota' },
+      movement: { tipo: 'entrada', quantidade: 1 },
+      observation: { observacao: 'Primeira nota' },
+    });
+    const itemId = created.id;
+
+    const obs2 = await writeStock('add_observation', 'discos', {
+      itemId,
+      payload: { observacao: '[WEA • 1989] Segunda nota' },
+      observation: { disco_id: itemId, observacao: 'Segunda nota' },
+    });
+
+    const { rows: allObs } = await database.query(
+      'select id, observacao from observacoes_disco where disco_id = $1 order by id',
+      [itemId]
+    );
+    assert.equal(allObs.length, 2);
+
+    // Deleting newest observation restores previous note WITH pressing tag preserved
+    await writeStock('delete_observation', 'discos', { itemId, ids: [obs2.id] });
+    const { rows: afterFirstDelete } = await database.query(
+      'select observacao from discos where id = $1',
+      [itemId]
+    );
+    assert.equal(afterFirstDelete[0].observacao, '[WEA • 1989] Primeira nota');
+
+    // Deleting last observation still preserves the pressing tag alone
+    await writeStock('delete_observation', 'discos', { itemId, ids: [allObs[0].id] });
+    const { rows: afterLastDelete } = await database.query(
+      'select observacao from discos where id = $1',
+      [itemId]
+    );
+    assert.equal(afterLastDelete[0].observacao, '[WEA • 1989]');
+  });
+
+  it('refuses bulk_update on soft-deleted rows without modifying active or deleted items', async () => {
+    const { rows } = await database.query(
+      `insert into dvds (titulo, caixa, deletado)
+       values ('Ativo', 'Caixa 1', false), ('Deletado', 'Caixa 2', true)
+       returning id, deletado`
+    );
+    const activeId = rows.find((r) => !r.deletado).id;
+    const deletedId = rows.find((r) => r.deletado).id;
+
+    await assert.rejects(
+      writeStock('bulk_update', 'dvds', {
+        ids: [deletedId],
+        payload: { caixa: 'Caixa 9' },
+      })
+    );
+    await assert.rejects(
+      writeStock('bulk_update', 'dvds', {
+        ids: [activeId, deletedId],
+        payload: { caixa: 'Caixa 9' },
+      })
+    );
+
+    const { rows: unchanged } = await database.query(
+      'select id, caixa from dvds where id = any($1::bigint[]) order by id',
+      [`{${activeId},${deletedId}}`]
+    );
+    assert.equal(unchanged.find((r) => r.id === activeId).caixa, 'Caixa 1');
+    assert.equal(unchanged.find((r) => r.id === deletedId).caixa, 'Caixa 2');
+  });
+
+  it('promotes a reserve when payload is null', async () => {
+    const { rows } = await database.query(
+      `insert into vhs (titulo, ativo, caixa, loja) values ('Reserva Null Payload', false, 'Reserva', 'Loja 1') returning id`
+    );
+    const itemId = rows[0].id;
+
+    await writeStock('promote', 'vhs', {
+      itemId,
+      payload: null,
+      movement: { tipo: 'entrada', quantidade: 1, observacao: 'Ativação direta' },
+    });
+
+    const { rows: promoted } = await database.query('select ativo, caixa, loja from vhs where id = $1', [itemId]);
+    assert.equal(promoted[0].ativo, true);
+    assert.equal(promoted[0].caixa, 'Reserva');
+    assert.equal(promoted[0].loja, 'Loja 1');
   });
 });

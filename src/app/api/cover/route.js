@@ -4,8 +4,9 @@ import { discogsSearchUrl, getDiscogsHeaders } from '@/lib/discogs';
 import { normalizeVariousQuery } from '@/utils/stringUtils';
 
 const COVER_FETCH_TIMEOUT_MS = 6000;
-const HIT_CACHE_CONTROL = 'public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400';
-const MISS_CACHE_CONTROL = 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600';
+const MAX_MEMORY_CACHE_SIZE = 2000;
+const HIT_CACHE_CONTROL = 'private, max-age=86400';
+const MISS_CACHE_CONTROL = 'private, max-age=3600';
 
 const PRIMARY_CACHE_FILE = path.resolve(process.cwd(), '.cache/covers_cache.json');
 const LEGACY_CACHE_FILE = path.resolve(process.cwd(), 'src/data/covers_cache.json');
@@ -19,7 +20,23 @@ try {
   }
 } catch {}
 
-const runtimeMemoryCache = new Map(Object.entries(initialCovers || {}));
+const runtimeMemoryCache = new Map(Object.entries(initialCovers || {}).slice(-MAX_MEMORY_CACHE_SIZE));
+
+function isValidHttpsUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    return new URL(value.trim()).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeCoverUrlInput(value) {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === 'SEM_CAPA') return null;
+  return trimmed;
+}
 
 function getFromCache(key) {
   return runtimeMemoryCache.get(key) || null;
@@ -53,6 +70,13 @@ function scheduleSaveCache() {
 }
 
 function setToCache(key, payload) {
+  if (runtimeMemoryCache.has(key)) {
+    runtimeMemoryCache.delete(key);
+  }
+  while (runtimeMemoryCache.size >= MAX_MEMORY_CACHE_SIZE) {
+    const oldestKey = runtimeMemoryCache.keys().next().value;
+    runtimeMemoryCache.delete(oldestKey);
+  }
   runtimeMemoryCache.set(key, payload);
   scheduleSaveCache();
 }
@@ -175,7 +199,7 @@ export async function GET(request) {
 
   if (!q && !id) {
     return Response.json({ cover: null, thumb: null }, {
-      headers: { 'Cache-Control': 'public, max-age=3600, s-maxage=86400' },
+      headers: { 'Cache-Control': 'private, max-age=3600' },
     });
   }
 
@@ -200,7 +224,7 @@ export async function GET(request) {
   } catch (err) {
     console.error('Discogs cover fetch error:', err);
     return Response.json({ cover: null, thumb: null }, {
-      headers: { 'Cache-Control': 'public, max-age=300, s-maxage=600' },
+      headers: { 'Cache-Control': 'no-store' },
     });
   }
 }
@@ -209,27 +233,28 @@ export async function POST(request) {
   try {
     const { id, tipo = '', artista = '', titulo = '', ano = '', cover, thumb } = await request.json();
     const keys = resolveCacheKeys({ id, tipo, rawQ: `${artista || ''} ${titulo || ''}`.trim(), ano });
+    const rawCover = normalizeCoverUrlInput(cover);
+    const rawThumb = normalizeCoverUrlInput(thumb);
 
-    if (cover || thumb) {
-      const payload = { cover: cover || thumb, thumb: thumb || cover, q: keys.qKey, ano: keys.cleanAno };
+    if ((rawCover && !isValidHttpsUrl(rawCover)) || (rawThumb && !isValidHttpsUrl(rawThumb))) {
+      return Response.json(
+        { error: 'URL de capa inválida. Apenas endereços https:// são permitidos.' },
+        { status: 400, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (rawCover || rawThumb) {
+      const resolvedCover = rawCover || rawThumb;
+      const resolvedThumb = rawThumb || rawCover;
+      const payload = { cover: resolvedCover, thumb: resolvedThumb, q: keys.qKey, ano: keys.cleanAno };
       cacheUnderAllKeys(keys, payload);
       return Response.json({ success: true, ...payload });
     }
 
-    if (!keys.q) {
-      const emptyPayload = { cover: null, thumb: null, q: '' };
-      cacheUnderIds(keys, emptyPayload);
-      return Response.json({ success: true, ...emptyPayload });
-    }
-
-    const headers = getDiscogsHeaders();
-    if (!headers) {
-      return Response.json({ error: 'Credenciais Discogs não configuradas' }, { status: 500 });
-    }
-
-    const payload = toCoverPayload(await searchDiscogsCover(keys.q, keys.cleanAno, headers), keys);
-    cacheUnderAllKeys(keys, payload);
-    return Response.json({ success: true, ...payload });
+    // Sem capa (null / SEM_CAPA): não busca no Discogs nem grava em qKey para não envenenar o cache.
+    const emptyPayload = { cover: null, thumb: null, q: '' };
+    cacheUnderIds(keys, emptyPayload);
+    return Response.json({ success: true, ...emptyPayload });
   } catch (err) {
     console.error('Erro no POST /api/cover:', err);
     return Response.json({ error: err.message }, { status: 500 });
@@ -240,11 +265,30 @@ export async function DELETE(request) {
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   const tipo = searchParams.get('tipo') || '';
+  const keys = resolveCacheKeys({
+    id,
+    tipo,
+    rawQ: searchParams.get('q') || `${searchParams.get('artista') || ''} ${searchParams.get('titulo') || ''}`.trim(),
+    ano: searchParams.get('ano') || searchParams.get('year') || '',
+  });
+
+  const qKeysToDelete = new Set();
+  if (keys.qKey) qKeysToDelete.add(keys.qKey);
+
   if (id) {
+    const scopedEntry = tipo ? runtimeMemoryCache.get(`${tipo}_${id}`) : null;
+    const legacyEntry = runtimeMemoryCache.get(String(id));
+    if (scopedEntry?.q) qKeysToDelete.add(String(scopedEntry.q).toLowerCase());
+    if (legacyEntry?.q) qKeysToDelete.add(String(legacyEntry.q).toLowerCase());
+
     deleteFromCache(String(id));
     if (tipo) {
       deleteFromCache(`${tipo}_${id}`);
     }
+  }
+
+  for (const qKey of qKeysToDelete) {
+    deleteFromCache(qKey);
   }
   return Response.json({ success: true });
 }

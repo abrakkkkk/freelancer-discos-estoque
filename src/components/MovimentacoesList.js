@@ -37,6 +37,7 @@ export default function MovimentacoesList({
   totalItens,
   temFiltrosAtivos,
   activeStore,
+  filtroLoja = '',
 }) {
   if (loading) {
     return (
@@ -64,7 +65,9 @@ export default function MovimentacoesList({
           Nenhuma movimentação encontrada
         </div>
         <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-          {temFiltrosAtivos
+          {filtroLoja
+            ? `Nenhuma movimentação encontrada em ${filtroLoja}. Tente trocar a loja ou ajustar os filtros.`
+            : temFiltrosAtivos
             ? 'Tente ajustar os filtros ou a busca.'
             : 'Não há registros para o período selecionado.'}
         </div>

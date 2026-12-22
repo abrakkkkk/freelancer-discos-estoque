@@ -2,6 +2,12 @@
 
 import React from 'react';
 import { STORE_OPTIONS, CATEGORY_IDS } from '@/constants/config';
+import {
+  lerPrecoInteiro,
+  mascararPrecoDigitado,
+  mensagemErroPreco,
+  normalizarPrecoNoBlur,
+} from '@/utils/priceInput.mjs';
 
 /**
  * Card de configuração dos valores padrão (Loja, Caixa, Preço e Formato) para o lote de fotos
@@ -17,6 +23,8 @@ export default function LoteConfigCard({
   onTipoChange,
   caixas,
 }) {
+  const erroPrecoPadrao = lerPrecoInteiro(precoPadrao).erro;
+
   return (
     <div className="lote-fotos-config-card">
       <div className="lote-fotos-config-grid">
@@ -55,9 +63,19 @@ export default function LoteConfigCard({
             type="text"
             inputMode="numeric"
             value={precoPadrao}
-            onChange={(e) => onPrecoPadraoChange(e.target.value)}
-            placeholder="R$ (opcional)"
+            onChange={(e) => onPrecoPadraoChange(mascararPrecoDigitado(e.target.value))}
+            onBlur={() => {
+              const { texto } = normalizarPrecoNoBlur(precoPadrao);
+              if (texto !== precoPadrao) onPrecoPadraoChange(texto);
+            }}
+            aria-invalid={erroPrecoPadrao ? 'true' : undefined}
+            placeholder="R$ (inteiro, opcional)"
           />
+          {erroPrecoPadrao && (
+            <span role="alert" style={{ color: 'var(--danger)', fontSize: '12px', display: 'block', marginTop: '4px' }}>
+              {mensagemErroPreco(erroPrecoPadrao)}
+            </span>
+          )}
         </div>
 
         <div className="form-group" style={{ marginBottom: 0 }}>

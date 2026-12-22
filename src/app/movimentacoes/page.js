@@ -19,6 +19,7 @@ export default function Movimentacoes() {
   const [busca, setBusca] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
+  const [truncamento, setTruncamento] = useState({ truncated: false, limit: 0 });
   const [reloadCount, setReloadCount] = useState(0);
   const [pagina, setPagina] = useState(1);
   const { activeStore } = useStore();
@@ -47,12 +48,17 @@ export default function Movimentacoes() {
         );
         if (ativo) {
           setMovimentacoes(dados || []);
+          setTruncamento({
+            truncated: Boolean(dados?.truncated),
+            limit: Number(dados?.limit) || 0,
+          });
           setLoadError(null);
         }
       } catch (erro) {
         console.error('Erro ao buscar histórico de movimentações:', erro);
         if (ativo) {
           setMovimentacoes([]);
+          setTruncamento({ truncated: false, limit: 0 });
           setLoadError('Não foi possível carregar o histórico. Verifique a conexão e tente novamente.');
         }
       } finally {
@@ -68,14 +74,6 @@ export default function Movimentacoes() {
       ativo = false;
     };
   }, [filtroTipoMov, filtroPeriodo, filtroLoja, reloadCount]);
-
-  // Contadores semânticos para o cabeçalho
-  const { totalEntradas, totalSaidas } = useMemo(() => {
-    return {
-      totalEntradas: movimentacoes.filter((m) => m.tipo === 'entrada').length,
-      totalSaidas: movimentacoes.filter((m) => m.tipo === 'saida').length,
-    };
-  }, [movimentacoes]);
 
   // Filtragem client-side por texto (artista, título, observação ou caixa)
   const movimentacoesFiltradas = useMemo(() => {
@@ -99,6 +97,14 @@ export default function Movimentacoes() {
       );
     });
   }, [movimentacoes, busca]);
+
+  // Contadores semânticos para o cabeçalho (respeitam a busca textual)
+  const { totalEntradas, totalSaidas } = useMemo(() => {
+    return {
+      totalEntradas: movimentacoesFiltradas.filter((m) => m.tipo === 'entrada').length,
+      totalSaidas: movimentacoesFiltradas.filter((m) => m.tipo === 'saida').length,
+    };
+  }, [movimentacoesFiltradas]);
 
   const totalItens = movimentacoesFiltradas.length;
   const totalPaginas = Math.max(1, Math.ceil(totalItens / ITENS_POR_PAGINA));
@@ -154,6 +160,13 @@ export default function Movimentacoes() {
           </div>
         ) : (
           <>
+            {!loading && truncamento.truncated && (
+              <div className="alert alert-warning" role="status" style={{ marginBottom: '12px' }}>
+                Histórico limitado aos {truncamento.limit.toLocaleString('pt-BR')} registros mais recentes.
+                Refine o período ou a loja para consultar registros mais antigos.
+              </div>
+            )}
+
             {/* Listagem (feed mobile e tabela desktop) */}
             <MovimentacoesList
               itens={itensPaginados}
@@ -161,6 +174,7 @@ export default function Movimentacoes() {
               totalItens={totalItens}
               temFiltrosAtivos={temFiltrosAtivos}
               activeStore={activeStore}
+              filtroLoja={filtroLoja}
             />
 
             {/* Paginação Reutilizável */}
@@ -168,6 +182,7 @@ export default function Movimentacoes() {
               pagina={pagina}
               totalPaginas={totalPaginas}
               onPageChange={setPagina}
+              ariaLabel="Navegação entre páginas do histórico"
             />
           </>
         )}

@@ -2,7 +2,7 @@ import { PiVinylRecord, PiDisc, PiFilmStrip, PiCassetteTape } from "react-icons/
 import { CATEGORIES } from '@/constants/config';
 
 const getIcon = (iconType) => {
-  const style = { marginRight: '6px', verticalAlign: 'middle' };
+  const style = { flexShrink: 0 };
   switch (iconType) {
     case 'vinyl': return <PiVinylRecord size={18} style={style} />;
     case 'film': return <PiFilmStrip size={18} style={style} />;

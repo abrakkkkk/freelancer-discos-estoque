@@ -1,26 +1,34 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback } from 'react';
-import { supabase } from '@/lib/supabase';
+import { createContext, useContext, useState, useCallback, useRef } from 'react';
+import { itemService } from '@/services/itemService';
+import { clearAlbumCoverCache } from '@/components/AlbumCover';
 
 const UndoContext = createContext();
 
 export function UndoProvider({ children }) {
   const [undoState, setUndoState] = useState(null);
   const [isUndoing, setIsUndoing] = useState(false);
+  const undoIdCounterRef = useRef(0);
 
   /**
    * Registra uma ação que pode ser desfeita.
    * @param {string} tab - A tabela do supabase (ex: 'discos', 'dvds')
    * @param {Array} previousItemsArray - Array com os dados antigos dos itens antes da alteração
    * @param {Function} onUndoSuccess - Callback chamado quando o desfazer for concluído com sucesso
+   * @param {Array} undoMovements - Movimentações de estorno
+   * @param {Object} options - Opções adicionais (ex: { reposicaoTaskIds: [] })
    */
-  const registerUndo = useCallback((tab, previousItemsArray, onUndoSuccess = null, undoMovements = []) => {
+  const registerUndo = useCallback((tab, previousItemsArray, onUndoSuccess = null, undoMovements = [], options = {}) => {
+    const nextUndoId = ++undoIdCounterRef.current;
+    const reposicaoTaskIds = Array.isArray(options?.reposicaoTaskIds) ? options.reposicaoTaskIds : [];
     // Clona os dados para evitar referências mutáveis
     setUndoState({
+      undoId: nextUndoId,
       tab,
       itens: JSON.parse(JSON.stringify(previousItemsArray)),
       undoMovements: JSON.parse(JSON.stringify(undoMovements)),
+      reposicaoTaskIds: [...reposicaoTaskIds],
       onUndoSuccess
     });
   }, []);
@@ -50,14 +58,27 @@ export function UndoProvider({ children }) {
         return operation;
       });
 
-      const { data, error } = await supabase.rpc('stock_write_transaction', {
-        p_action: 'restore',
-        p_category: undoState.tab,
-        p_operations: operations,
+      await itemService.restoreItems(undoState.tab, operations);
+      itemService.invalidateOrderCache?.();
+
+      undoState.itens.forEach((item) => {
+        if (item?.id !== undefined && item?.id !== null) {
+          clearAlbumCoverCache(item.id);
+          clearAlbumCoverCache(`${undoState.tab}_${item.id}`);
+        }
       });
-      if (error) throw error;
-      if (data?.count !== operations.length) throw new Error('Nem todos os itens puderam ser restaurados.');
-      
+
+      if (typeof window !== 'undefined') {
+        if (undoState.reposicaoTaskIds?.length > 0) {
+          window.dispatchEvent(
+            new CustomEvent('reposicao:remover', { detail: { ids: undoState.reposicaoTaskIds } })
+          );
+        }
+        window.dispatchEvent(
+          new CustomEvent('estoque:atualizado', { detail: { categoria: undoState.tab } })
+        );
+      }
+
       if (undoState.onUndoSuccess) {
         try {
           await undoState.onUndoSuccess();
@@ -66,7 +87,7 @@ export function UndoProvider({ children }) {
           console.warn("Callback de undo falhou (componente pode ter sido desmontado):", e);
         }
       }
-      
+
       // Limpa após sucesso
       setUndoState(null);
       return { success: true };
@@ -81,6 +102,7 @@ export function UndoProvider({ children }) {
   return (
     <UndoContext.Provider value={{
       hasUndo: !!undoState,
+      undoId: undoState?.undoId ?? 0,
       isUndoing,
       registerUndo,
       clearUndo,

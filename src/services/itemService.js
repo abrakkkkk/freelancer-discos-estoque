@@ -163,23 +163,25 @@ export const itemService = {
   },
 
   /**
-   * Busca sugestões de autocompletar para artistas ou títulos
+   * Busca sugestões de autocompletar para artistas ou títulos diretamente no SQL
    */
   async searchSuggestions(category, campo, valor) {
     if (!valor || valor.trim().length < 2) return [];
-    const buscaTratada = removeAcentos(valor).trim();
+    const termoLimpo = valor.trim().replace(/\s+/g, ' ');
+    const padrao = accentInsensitivePattern(termoLimpo);
 
     if (campo === 'artista') {
       const { data, error } = await supabase
         .from(category)
         .select('artista')
+        .eq('deletado', false)
+        .filter('artista', 'imatch', padrao)
         .order('id', { ascending: false })
-        .limit(1000);
+        .limit(50);
 
       if (error) throw error;
 
-      const filtrados = data.filter((item) => removeAcentos(item.artista).includes(buscaTratada));
-      return [...new Set(filtrados.map((item) => item.artista).filter(Boolean))].slice(0, 20);
+      return [...new Set((data || []).map((item) => item.artista).filter(Boolean))].slice(0, 20);
     }
 
     if (campo === 'titulo') {
@@ -189,16 +191,17 @@ export const itemService = {
       const { data, error } = await supabase
         .from(category)
         .select(colunas)
+        .eq('deletado', false)
+        .filter('titulo', 'imatch', padrao)
         .order('id', { ascending: false })
-        .limit(1000);
+        .limit(50);
 
       if (error) throw error;
 
-      const filtrados = data.filter((item) => removeAcentos(item.titulo).includes(buscaTratada));
       const sugestoesUnicas = [];
       const titulosVistos = new Set();
 
-      for (const item of filtrados) {
+      for (const item of data || []) {
         if (sugestoesUnicas.length >= 30) break;
         const chave = isVideo ? item.titulo : `${item.artista}-${item.titulo}`;
         if (!titulosVistos.has(chave)) {
@@ -217,6 +220,15 @@ export const itemService = {
    */
   async findReplacements(category, { titulo, artista, excludeId = null }) {
     return buscarCopiasInativas(category, { titulo, artista, excludeId });
+  },
+
+  /**
+   * Restaura snapshots (Desfazer) passando pela camada de escrita: revalida vitrine e limpa caches.
+   */
+  async restoreItems(category, operations) {
+    const result = await stockWriteService.restoreItems(category, operations);
+    catalogFetchService.invalidateOrderCache();
+    return result;
   },
 
   /**

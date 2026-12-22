@@ -3,15 +3,23 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { itemService } from '@/services/itemService';
 import { normalizeCaixa } from '@/utils/stringUtils';
+import {
+  formatarPrecoInteiro,
+  lerPrecoInteiro,
+  mascararPrecoDigitado,
+  parsePrecoInteiro,
+} from '@/utils/priceInput.mjs';
 
 /**
- * Formata valor numérico para padrão de moeda do estoque (ex: 50 -> "50", 1200 -> "1.200")
+ * Formata valor numérico ou texto para padrão de preço inteiro do estoque (ex: 50 -> "50", 1200 -> "1.200").
+ * Preserva textos inválidos/com centavos para exibição de erro e correção pelo usuário.
  */
 export const formatarPreco = (valorTexto) => {
-  const apenasDigitos = String(valorTexto || '').replace(/\D/g, '');
-  if (!apenasDigitos) return '';
-  const valorInteiro = parseInt(apenasDigitos, 10).toString();
-  return valorInteiro.replace(/(\d)(?=(\d{3})+(?!\d))/g, '$1.');
+  const { preco, erro } = lerPrecoInteiro(valorTexto);
+  if (erro === null) {
+    return preco === null ? '' : formatarPrecoInteiro(preco);
+  }
+  return mascararPrecoDigitado(valorTexto);
 };
 
 /**
@@ -25,21 +33,29 @@ export function useItemForm(estadoInicial, categoria) {
   const [mostrarSugestoesTitulo, setMostrarSugestoesTitulo] = useState(false);
 
   const timerBuscaRef = useRef(null);
+  const buscaSeqRef = useRef(0);
 
-  // Limpa o timer pendente ao desmontar o componente
+  // Cancela timer e invalida respostas pendentes ao trocar de categoria ou desmontar
   useEffect(() => {
+    buscaSeqRef.current += 1;
+    if (timerBuscaRef.current) {
+      clearTimeout(timerBuscaRef.current);
+      timerBuscaRef.current = null;
+    }
     return () => {
+      buscaSeqRef.current += 1;
       if (timerBuscaRef.current) {
         clearTimeout(timerBuscaRef.current);
+        timerBuscaRef.current = null;
       }
     };
-  }, []);
+  }, [categoria]);
 
   const handleChange = (evento) => {
     const { name, value } = evento.target;
 
     if (name === 'preco') {
-      setForm((prev) => ({ ...prev, preco: formatarPreco(value) }));
+      setForm((prev) => ({ ...prev, preco: mascararPrecoDigitado(value) }));
       return;
     }
 
@@ -56,8 +72,10 @@ export function useItemForm(estadoInicial, categoria) {
   };
 
   const buscarSugestoes = async (campo, termo) => {
+    const seqAtual = ++buscaSeqRef.current;
     try {
       const sugestoes = await itemService.searchSuggestions(categoria, campo, termo);
+      if (seqAtual !== buscaSeqRef.current) return;
 
       if (campo === 'artista') {
         setSugestoesArtista(sugestoes);
@@ -67,6 +85,7 @@ export function useItemForm(estadoInicial, categoria) {
         setMostrarSugestoesTitulo(sugestoes.length > 0);
       }
     } catch (erro) {
+      if (seqAtual !== buscaSeqRef.current) return;
       console.warn(`Erro ao buscar sugestões para ${campo}:`, erro);
     }
   };
@@ -78,9 +97,7 @@ export function useItemForm(estadoInicial, categoria) {
     } else if (tipoCampo === 'titulo') {
       let precoFormatado = '';
       if (sugestao.preco) {
-        precoFormatado = Math.round(sugestao.preco)
-          .toString()
-          .replace(/(\d)(?=(\d{3})+(?!\d))/g, '$1.');
+        precoFormatado = formatarPreco(sugestao.preco);
       }
 
       setForm((prev) => ({
@@ -109,8 +126,7 @@ export function useItemForm(estadoInicial, categoria) {
   }, []);
 
   const getUnmaskedPreco = () => {
-    if (!form.preco) return 0;
-    return parseFloat(String(form.preco).replace(/\./g, '').replace(',', '.'));
+    return parsePrecoInteiro(form.preco) ?? 0;
   };
 
   return {

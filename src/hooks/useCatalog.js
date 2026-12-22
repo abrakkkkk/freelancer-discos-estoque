@@ -183,6 +183,10 @@ export function useCatalog(initialCategory = 'discos', { initialLoja = null } = 
       setOrdenarDirecao(null);
     }
 
+    // Limpa itens/total antes de trocar a aba para evitar renders intermediários com o `tipo` novo.
+    setItens([]);
+    setTotal(0);
+    setLoading(true);
     setActiveTab(newTab);
   };
 

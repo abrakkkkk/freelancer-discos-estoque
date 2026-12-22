@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { MdLayers } from "react-icons/md";
 import { FiSearch, FiCheck } from 'react-icons/fi';
@@ -10,10 +10,16 @@ import { itemService } from '@/services/itemService';
 import { movimentacaoService } from '@/services/movimentacaoService';
 import { supabase } from '@/lib/supabase';
 import CategoryTabs from '@/components/CategoryTabs';
+import CatalogPagination from '@/components/CatalogPagination';
 import AlertMessage from '@/components/AlertMessage';
 import ConfirmModal from '@/components/ConfirmModal';
 import { CATEGORY_IDS, STORE_OPTIONS, getStoreColor, getStoreBadgeColor } from '@/constants/config';
-import { removeAcentos, formatCaixa, normalizeCaixa } from '@/utils/stringUtils';
+import { extractSearchTokens, formatCaixa, normalizeCaixa } from '@/utils/stringUtils';
+import {
+  aplicarFiltroCaixaNaQuery,
+  aplicarFiltroBuscaSql,
+  filtrarItensPorTokens,
+} from '@/services/catalogFetchService.mjs';
 import { useUndo } from '@/contexts/UndoContext';
 import SuccessModal from '@/components/SuccessModal';
 import { useStore } from '@/contexts/StoreContext';
@@ -180,6 +186,8 @@ export default function AcoesEmLote() {
 
   // Estados de listagem e seleção
   const [itens, setItens] = useState([]);
+  const [pagina, setPagina] = useState(1);
+  const [previaSemFiltro, setPreviaSemFiltro] = useState(false);
   const [selecionados, setSelecionados] = useState(() => loteStorage.get('selecionados', []));
   const [selecionadosData, setSelecionadosData] = useState(() => loteStorage.get('selecionadosData', []));
   const [loading, setLoading] = useState(false);
@@ -197,18 +205,44 @@ export default function AcoesEmLote() {
   const [successModalMessage, setSuccessModalMessage] = useState('');
   const [isCoverScannerOpen, setIsCoverScannerOpen] = useState(false);
 
+  const requestIdRef = useRef(0);
+  const prevActiveStoreRef = useRef(activeStore);
+  const itensRef = useRef([]);
+  const selecionadosCountRef = useRef(0);
+
   const isVideo = activeTab === CATEGORY_IDS.DVDS || activeTab === CATEGORY_IDS.VHS;
 
-  // Sincronização com loja global ativa
+  const limparSelecao = useCallback(() => {
+    setSelecionados([]);
+    setSelecionadosData([]);
+    loteStorage.clearSelection();
+  }, []);
+
+  useEffect(() => {
+    itensRef.current = itens;
+  }, [itens]);
+
+  useEffect(() => {
+    selecionadosCountRef.current = selecionados.length;
+  }, [selecionados]);
+
+  // Sincronização com loja global ativa e limpeza de seleção ao trocar de loja
   useEffect(() => {
     setFiltroLoja(activeStore || '');
-  }, [activeStore]);
+    if (prevActiveStoreRef.current === activeStore) return;
+    prevActiveStoreRef.current = activeStore;
+    const tinhaSelecao = selecionadosCountRef.current > 0;
+    limparSelecao();
+    if (tinhaSelecao) {
+      setMensagem({ tipo: 'info', texto: 'Seleção limpa ao trocar de loja.' });
+    }
+  }, [activeStore, limparSelecao]);
 
-  // Debounce para busca de texto
+  // Debounce para busca de texto (250ms, alinhado ao Catálogo)
   useEffect(() => {
     const timer = setTimeout(() => {
       setBuscaDebounced(busca);
-    }, 500);
+    }, 250);
     return () => clearTimeout(timer);
   }, [busca]);
 
@@ -233,88 +267,95 @@ export default function AcoesEmLote() {
   }, [activeTab, caixaSelecionada, busca, selecionados, selecionadosData, novaLocalizacao, lojaDestino]);
 
   /**
-   * Constrói a consulta de itens no banco com base nos filtros
+   * Constrói a consulta de itens no banco com paginação .range() e descarte de respostas obsoletas
    */
   const carregarItens = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
-    setMensagem(null);
+    setPagina(1);
+    setMensagem((prev) => (prev?.tipo === 'error' ? null : prev));
 
     try {
-      let query = supabase
-        .from(activeTab)
-        .select('*')
-        .eq('deletado', false)
-        .order('titulo', { ascending: true });
+      const PAGE_SIZE = 1000;
+      const PREVIEW_LIMIT = 200;
+      const MAX_PAGES = 25;
+      const buscaLimpa = buscaDebounced.trim();
+      const effectiveWords = buscaLimpa ? extractSearchTokens(buscaLimpa).effectiveWords : [];
+      const temFiltroEspecifico = Boolean(caixaSelecionada) || effectiveWords.length > 0;
 
-      if (caixaSelecionada) {
-        const matchSufixoB = caixaSelecionada.match(/^(?:caixa|c)?\s*(\d+)\s*b$/i);
-        const matchNumeroPuro = caixaSelecionada.match(/^(?:caixa|c)?\s*(\d+)$/i);
+      const colunasLote = isVideo
+        ? 'id, titulo, caixa, loja, preco, ativo, ano, observacao'
+        : 'id, titulo, artista, caixa, loja, preco, ativo, ano, observacao';
 
-        if (matchSufixoB) {
-          const numero = matchSufixoB[1];
-          query = query.in('caixa', [`Caixa ${numero}B`, `Caixa ${numero}b`, `${numero}B`, `${numero}b`]);
-        } else if (matchNumeroPuro) {
-          const numero = matchNumeroPuro[1];
-          query = query.in('caixa', [numero, `Caixa ${numero}`, `Caixa ${numero}B`]);
-        } else {
-          query = query.eq('caixa', caixaSelecionada);
+      const buildQuery = () => {
+        let query = supabase
+          .from(activeTab)
+          .select(colunasLote)
+          .eq('deletado', false)
+          .order('titulo', { ascending: true })
+          .order('id', { ascending: true });
+
+        query = aplicarFiltroCaixaNaQuery(query, caixaSelecionada);
+
+        if (filtroLoja) {
+          query = query.eq('loja', filtroLoja);
         }
+
+        if (effectiveWords.length > 0) {
+          query = aplicarFiltroBuscaSql(query, effectiveWords, isVideo);
+        }
+
+        return query;
+      };
+
+      // Sem busca nem caixa selecionada, carrega prévia rápida para não buscar/renderizar 12k+ linhas de uma vez
+      if (!temFiltroEspecifico) {
+        const { data: dadosPrevia, error } = await buildQuery().range(0, PREVIEW_LIMIT - 1);
+        if (error) throw error;
+        if (requestId !== requestIdRef.current) return;
+        const listaPrevia = dadosPrevia || [];
+        setItens(listaPrevia);
+        setPreviaSemFiltro(listaPrevia.length >= PREVIEW_LIMIT);
+        return;
       }
 
-      if (filtroLoja) {
-        query = query.eq('loja', filtroLoja);
+      setPreviaSemFiltro(false);
+      let dadosAcumulados = [];
+      let truncated = false;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const inicio = page * PAGE_SIZE;
+        const { data: dadosPagina, error } = await buildQuery().range(inicio, inicio + PAGE_SIZE - 1);
+        if (error) throw error;
+        if (requestId !== requestIdRef.current) return;
+
+        const lote = dadosPagina || [];
+        dadosAcumulados = dadosAcumulados.concat(lote);
+        if (lote.length < PAGE_SIZE) break;
+        if (page === MAX_PAGES - 1) truncated = true;
       }
 
-      if (buscaDebounced) {
-        const termosBusca = removeAcentos(buscaDebounced).trim().split(/\s+/);
-        termosBusca.forEach((termo) => {
-          const termoComCuringa = termo.replace(/[aeiou]/g, '_');
-          if (isVideo) {
-            query = query.ilike('titulo', `%${termoComCuringa}%`);
-          } else {
-            query = query.or(`titulo.ilike.%${termoComCuringa}%,artista.ilike.%${termoComCuringa}%,caixa.ilike.%${termoComCuringa}%`);
-          }
-        });
-      }
+      const itensProcessados = effectiveWords.length > 0
+        ? filtrarItensPorTokens(dadosAcumulados, effectiveWords, isVideo)
+        : dadosAcumulados;
 
-      query = query.limit(10000);
-
-      const { data: dadosItens, error } = await query;
-      if (error) throw error;
-
-      let itensProcessados = dadosItens || [];
-
-      // Filtro em memória para busca precisa sem acentos
-      if (buscaDebounced) {
-        const termosBusca = removeAcentos(buscaDebounced).trim().split(/\s+/);
-        itensProcessados = itensProcessados.filter((item) => {
-          const tituloNormalizado = removeAcentos(item.titulo || '');
-          const artistaNormalizado = removeAcentos(item.artista || '');
-          const caixaNormalizada = removeAcentos(item.caixa || '');
-          const caixaSemEspaco = caixaNormalizada.replace(/\s+/g, '');
-
-          return termosBusca.every((termo) => {
-            const termoSemEspaco = termo.replace(/\s+/g, '');
-            if (isVideo) {
-              return tituloNormalizado.includes(termo);
-            }
-            return (
-              tituloNormalizado.includes(termo) ||
-              artistaNormalizado.includes(termo) ||
-              caixaNormalizada.includes(termo) ||
-              (termoSemEspaco && caixaSemEspaco.includes(termoSemEspaco))
-            );
-          });
-        });
-      }
-
+      if (requestId !== requestIdRef.current) return;
       setItens(itensProcessados);
+      if (truncated) {
+        setMensagem({
+          tipo: 'info',
+          texto: 'Exibindo os primeiros 25.000 itens. Refine os filtros para ver todos.',
+        });
+      }
     } catch (erroCarregamento) {
+      if (requestId !== requestIdRef.current) return;
       console.error(erroCarregamento);
       setMensagem({ tipo: 'error', texto: 'Erro ao carregar itens: ' + erroCarregamento.message });
       setItens([]);
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeTab, caixaSelecionada, filtroLoja, buscaDebounced, isVideo]);
 
@@ -326,12 +367,15 @@ export default function AcoesEmLote() {
    * Limpa seleções e rascunhos ao mudar de categoria
    */
   const handleTabChange = (novaCategoria) => {
+    if (novaCategoria === activeTab) return;
+    const tinhaSelecao = selecionadosCountRef.current > 0;
+    setItens([]);
     setActiveTab(novaCategoria);
-    setMensagem(null);
     setBusca('');
     setBuscaDebounced('');
     setCaixaSelecionada('');
     limparSelecao();
+    setMensagem(tinhaSelecao ? { tipo: 'info', texto: 'Seleção limpa ao trocar de categoria.' } : null);
   };
 
   /**
@@ -361,70 +405,123 @@ export default function AcoesEmLote() {
    */
   const toggleSelecionarTodos = () => {
     const idsVisiveis = itens.map((item) => item.id);
+    if (idsVisiveis.length === 0) return;
+    const idsVisiveisSet = new Set(idsVisiveis);
     const todosVisiveisSelecionados = idsVisiveis.every((id) => selecionados.includes(id));
 
-    if (todosVisiveisSelecionados && idsVisiveis.length > 0) {
-      setSelecionados(selecionados.filter((id) => !idsVisiveis.includes(id)));
-      setSelecionadosData(selecionadosData.filter((item) => !idsVisiveis.includes(item.id)));
+    if (todosVisiveisSelecionados) {
+      setSelecionados((prev) => prev.filter((id) => !idsVisiveisSet.has(id)));
+      setSelecionadosData((prev) => prev.filter((item) => !idsVisiveisSet.has(item.id)));
     } else {
-      const novosIds = idsVisiveis.filter((id) => !selecionados.includes(id));
-      setSelecionados([...selecionados, ...novosIds]);
-      const novosItensData = itens.filter((item) => novosIds.includes(item.id));
-      setSelecionadosData([...selecionadosData, ...novosItensData]);
+      setSelecionados((prev) => {
+        const existentes = new Set(prev);
+        const novos = idsVisiveis.filter((id) => !existentes.has(id));
+        return [...prev, ...novos];
+      });
+      setSelecionadosData((prev) => {
+        const existentes = new Set(prev.map((item) => item.id));
+        const novosItens = itens.filter((item) => !existentes.has(item.id));
+        return [...prev, ...novosItens];
+      });
     }
   };
 
   /**
-   * Alterna seleção de um item individual
+   * Alterna seleção de um item individual (referência estável)
    */
-  const toggleSelecionar = (id) => {
-    if (selecionados.includes(id)) {
-      setSelecionados(selecionados.filter((selectedId) => selectedId !== id));
-      setSelecionadosData(selecionadosData.filter((item) => item.id !== id));
-    } else {
-      setSelecionados([...selecionados, id]);
-      const itemEncontrado = itens.find((item) => item.id === id) || selecionadosData.find((item) => item.id === id);
-      if (itemEncontrado) {
-        setSelecionadosData([...selecionadosData, itemEncontrado]);
+  const toggleSelecionar = useCallback((id) => {
+    setSelecionados((prev) =>
+      prev.includes(id)
+        ? prev.filter((selectedId) => selectedId !== id)
+        : [...prev, id]
+    );
+    setSelecionadosData((prev) => {
+      if (prev.some((item) => item.id === id)) {
+        return prev.filter((item) => item.id !== id);
       }
+      const itemEncontrado = itensRef.current.find((item) => item.id === id);
+      return itemEncontrado ? [...prev, itemEncontrado] : prev;
+    });
+  }, []);
+
+  /**
+   * Recarrega do banco o snapshot fresco dos itens alvo (deletado = false)
+   */
+  const buscarSnapshotFresco = async (ids) => {
+    if (!ids || ids.length === 0) return { vivos: [], sumidos: 0 };
+    const CHUNK_SIZE = 500;
+    let vivos = [];
+
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const slice = ids.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await supabase
+        .from(activeTab)
+        .select('*')
+        .in('id', slice)
+        .eq('deletado', false);
+      if (error) throw error;
+      vivos = vivos.concat(data || []);
     }
+
+    const idsVivos = new Set(vivos.map((item) => item.id));
+    const sumidos = ids.filter((id) => !idsVivos.has(id)).length;
+    return { vivos, sumidos };
   };
 
   /**
-   * Limpa todas as seleções ativas e remove dados do storage
+   * Executor padronizado de ações em lote com snapshot fresco, Undo e reload
    */
-  const limparSelecao = () => {
-    setSelecionados([]);
-    setSelecionadosData([]);
-    loteStorage.clearSelection();
-  };
-
-  /**
-   * Executor padronizado de ações em lote com suporte a Undo e reload
-   */
-  const handleBulkAction = async (executarAcao, gerarMensagemSucesso, itensAfetados, undoMovements = []) => {
+  const handleBulkAction = async (
+    idsAlvo,
+    executarAcao,
+    gerarMensagemSucesso,
+    { gerarUndoMovements = null, limparFormulario = false, abrirModal = false } = {}
+  ) => {
+    if (!idsAlvo || idsAlvo.length === 0) return false;
     setLoading(true);
     try {
-      await executarAcao();
-      if (itensAfetados && itensAfetados.length > 0) {
-        registerUndo(activeTab, itensAfetados, () => {
-          carregarItens();
-        }, undoMovements);
+      const { vivos, sumidos } = await buscarSnapshotFresco(idsAlvo);
+
+      if (vivos.length === 0) {
+        const idsAlvoSet = new Set(idsAlvo);
+        setSelecionados((prev) => prev.filter((id) => !idsAlvoSet.has(id)));
+        setSelecionadosData((prev) => prev.filter((item) => !idsAlvoSet.has(item.id)));
+        setMensagem({
+          tipo: 'error',
+          texto: 'Nenhum dos itens selecionados está mais disponível no estoque.',
+        });
+        await carregarItens();
+        return false;
       }
-      const mensagemSucesso = gerarMensagemSucesso(itensAfetados ? itensAfetados.length : selecionados.length);
+
+      await executarAcao(vivos);
+
+      const undoMovements = gerarUndoMovements ? gerarUndoMovements(vivos) : [];
+      registerUndo(activeTab, vivos, () => {
+        carregarItens();
+      }, undoMovements);
+
+      const avisoSumidos = sumidos > 0
+        ? ` (${sumidos} ${sumidos === 1 ? 'item já removido foi ignorado' : 'itens já removidos foram ignorados'}).`
+        : '';
+      const mensagemSucesso = `${gerarMensagemSucesso(vivos.length)}${avisoSumidos}`;
       setMensagem({ tipo: 'success', texto: mensagemSucesso });
 
-      if (mensagemSucesso.includes('excluídos') || mensagemSucesso.includes('inativados')) {
+      if (abrirModal) {
         setSuccessModalMessage(mensagemSucesso);
       }
 
       limparSelecao();
-      setNovaLocalizacao('');
-      setLojaDestino('');
-      loteStorage.clearFormDraft();
+      if (limparFormulario) {
+        setNovaLocalizacao('');
+        setLojaDestino('');
+        loteStorage.clearFormDraft();
+      }
       await carregarItens();
+      return true;
     } catch (erroExecucao) {
       setMensagem({ tipo: 'error', texto: erroExecucao.message });
+      return false;
     } finally {
       setLoading(false);
     }
@@ -433,7 +530,7 @@ export default function AcoesEmLote() {
   /**
    * Aplica nova localização e/ou loja aos itens selecionados
    */
-  const aplicarMudancas = () => {
+  const aplicarMudancas = async () => {
     if (!novaLocalizacao && !lojaDestino) {
       return setMensagem({ tipo: 'error', texto: 'Selecione uma loja ou digite uma localização para aplicar.' });
     }
@@ -446,24 +543,23 @@ export default function AcoesEmLote() {
       payloadAtualizacao.loja = lojaDestino;
     }
 
-    handleBulkAction(
-      () => itemService.bulkUpdate(activeTab, selecionados, payloadAtualizacao),
-      (quantidade) => `${quantidade} item(ns) atualizado(s) com sucesso.`,
-      selecionadosData
-    ).then(() => {
-      setNovaLocalizacao('');
-      setLojaDestino('');
-    });
+    await handleBulkAction(
+      selecionados,
+      (vivos) => itemService.bulkUpdate(activeTab, vivos.map((item) => item.id), payloadAtualizacao),
+      (quantidade) => `${quantidade} ${quantidade === 1 ? 'item atualizado' : 'itens atualizados'} com sucesso.`,
+      { limparFormulario: true }
+    );
   };
 
   /**
    * Altera status dos itens selecionados para inativo
    */
-  const inativarSelecionados = () => {
-    handleBulkAction(
-      () => itemService.bulkUpdate(activeTab, selecionados, { ativo: false }),
-      (quantidade) => `${quantidade} item(ns) inativados.`,
-      selecionadosData
+  const inativarSelecionados = async () => {
+    await handleBulkAction(
+      selecionados,
+      (vivos) => itemService.bulkUpdate(activeTab, vivos.map((item) => item.id), { ativo: false }),
+      (quantidade) => `${quantidade} ${quantidade === 1 ? 'item inativado' : 'itens inativados'}.`,
+      { abrirModal: true }
     );
   };
 
@@ -471,49 +567,61 @@ export default function AcoesEmLote() {
    * Exclui itens marcados pelo usuário
    */
   const excluirSelecionados = async () => {
-    handleBulkAction(
-      () => itemService.bulkDeleteWithMovement(activeTab, selecionadosData, 'Saída (Exclusão em lote)'),
-      (quantidade) => `${quantidade} item(ns) excluído(s).`,
-      selecionadosData,
-      selecionadosData
-        .filter((item) => item.ativo !== false)
-        .map((item) => ({
-          itemId: item.id,
-          payload: movimentacaoService.createMovementPayload(
-            activeTab,
-            item.id,
-            'entrada',
-            item.quantidade || 1,
-            'Estorno de saída (desfazer exclusão em lote)',
-          ),
-        })),
-    ).then(() => setConfirmarExclusao(false));
+    await handleBulkAction(
+      selecionados,
+      (vivos) => itemService.bulkDeleteWithMovement(activeTab, vivos, 'Saída (Exclusão em lote)'),
+      (quantidade) => `${quantidade} ${quantidade === 1 ? 'item excluído' : 'itens excluídos'}.`,
+      {
+        abrirModal: true,
+        gerarUndoMovements: (vivos) =>
+          vivos
+            .filter((item) => item.ativo !== false)
+            .map((item) => ({
+              itemId: item.id,
+              payload: movimentacaoService.createMovementPayload(
+                activeTab,
+                item.id,
+                'entrada',
+                item.quantidade || 1,
+                'Estorno de saída (desfazer exclusão em lote)',
+              ),
+            })),
+      }
+    );
+    setConfirmarExclusao(false);
   };
 
   /**
    * Exclui itens não selecionados pertencentes à caixa filtrada
    */
   const excluirNaoSelecionados = async () => {
-    const itensNaoSelecionados = itens.filter((item) => !selecionados.includes(item.id));
-    if (itensNaoSelecionados.length === 0) return;
+    const idsNaoSelecionados = itens
+      .filter((item) => !selecionados.includes(item.id))
+      .map((item) => item.id);
+    if (idsNaoSelecionados.length === 0) return;
 
-    handleBulkAction(
-      () => itemService.bulkDeleteWithMovement(activeTab, itensNaoSelecionados, 'Saída (Exclusão não selecionados)'),
-      (quantidade) => `${quantidade} item(ns) não selecionados excluídos.`,
-      itensNaoSelecionados,
-      itensNaoSelecionados
-        .filter((item) => item.ativo !== false)
-        .map((item) => ({
-          itemId: item.id,
-          payload: movimentacaoService.createMovementPayload(
-            activeTab,
-            item.id,
-            'entrada',
-            item.quantidade || 1,
-            'Estorno de saída (desfazer exclusão em lote)',
-          ),
-        })),
-    ).then(() => setConfirmarExclusaoNaoSelecionados(false));
+    await handleBulkAction(
+      idsNaoSelecionados,
+      (vivos) => itemService.bulkDeleteWithMovement(activeTab, vivos, 'Saída (Exclusão não selecionados)'),
+      (quantidade) => `${quantidade} ${quantidade === 1 ? 'item não selecionado excluído' : 'itens não selecionados excluídos'}.`,
+      {
+        abrirModal: true,
+        gerarUndoMovements: (vivos) =>
+          vivos
+            .filter((item) => item.ativo !== false)
+            .map((item) => ({
+              itemId: item.id,
+              payload: movimentacaoService.createMovementPayload(
+                activeTab,
+                item.id,
+                'entrada',
+                item.quantidade || 1,
+                'Estorno de saída (desfazer exclusão em lote)',
+              ),
+            })),
+      }
+    );
+    setConfirmarExclusaoNaoSelecionados(false);
   };
 
   // Bloco de chips de itens selecionados
@@ -523,7 +631,9 @@ export default function AcoesEmLote() {
     return (
       <div className="lote-chips-block">
         <div className="lote-chips-header">
-          <span className="lote-chips-count">{selecionadosData.length} selecionado(s)</span>
+          <span className="lote-chips-count">
+            {selecionadosData.length} {selecionadosData.length === 1 ? 'selecionado' : 'selecionados'}
+          </span>
           <button onClick={limparSelecao} className="lote-chips-clear">Limpar tudo</button>
         </div>
         <div className="lote-chips-list">
@@ -545,9 +655,17 @@ export default function AcoesEmLote() {
         </div>
       </div>
     );
-  }, [selecionadosData, isVideo]);
+  }, [selecionadosData, isVideo, toggleSelecionar, limparSelecao]);
 
-  const todosVisiveisSelecionados = itens.length > 0 && itens.every((item) => selecionados.includes(item.id));
+  const selecionadosSet = useMemo(() => new Set(selecionados), [selecionados]);
+  const todosVisiveisSelecionados = itens.length > 0 && itens.every((item) => selecionadosSet.has(item.id));
+  const LOTE_PER_PAGE = 50;
+  const totalPaginasLote = Math.max(1, Math.ceil(itens.length / LOTE_PER_PAGE));
+  const paginaAtualLote = Math.min(pagina, totalPaginasLote);
+  const itensPaginados = useMemo(() => {
+    const inicio = (paginaAtualLote - 1) * LOTE_PER_PAGE;
+    return itens.slice(inicio, inicio + LOTE_PER_PAGE);
+  }, [itens, paginaAtualLote]);
 
   return (
     <div className="pageContainer">
@@ -654,7 +772,14 @@ export default function AcoesEmLote() {
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
               <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
-                {busca || caixaSelecionada ? `${itens.filter((item) => !selecionados.includes(item.id)).length} resultado(s)` : null}
+                {busca || caixaSelecionada
+                  ? (() => {
+                      const n = itens.filter((item) => !selecionadosSet.has(item.id)).length;
+                      return `${n} ${n === 1 ? 'resultado' : 'resultados'}`;
+                    })()
+                  : previaSemFiltro
+                  ? `Prévia inicial (${itens.length} itens) — filtre por localização ou busque para listar tudo`
+                  : null}
               </p>
               <button className="btn lote-select-all-btn" onClick={toggleSelecionarTodos}>
                 {todosVisiveisSelecionados ? 'Desmarcar Todos' : 'Selecionar Todos'}
@@ -682,11 +807,11 @@ export default function AcoesEmLote() {
                   </tr>
                 </thead>
                 <tbody>
-                  {itens.map((item) => (
+                  {itensPaginados.map((item) => (
                     <LoteCardRow
                       key={item.id}
                       item={item}
-                      isItemSelecionado={selecionados.includes(item.id)}
+                      isItemSelecionado={selecionadosSet.has(item.id)}
                       toggleSelecionar={toggleSelecionar}
                       isVideo={isVideo}
                       activeStore={activeStore}
@@ -695,6 +820,13 @@ export default function AcoesEmLote() {
                 </tbody>
               </table>
             </div>
+
+            <CatalogPagination
+              pagina={paginaAtualLote}
+              totalPaginas={totalPaginasLote}
+              onPageChange={setPagina}
+              ariaLabel="Navegação entre páginas do lote"
+            />
 
             <div className="hide-on-desktop">{blocoChipsSelecionados}</div>
             <div style={{ height: '120px' }}></div>
@@ -707,7 +839,9 @@ export default function AcoesEmLote() {
               <div className="bulk-actions-info">
                 <button onClick={limparSelecao} className="bulk-close-btn" title="Cancelar seleção">✕</button>
                 <div className="bulk-info-text">
-                  <span className="bulk-count">{selecionados.length} selecionados</span>
+                  <span className="bulk-count">
+                    {selecionados.length} {selecionados.length === 1 ? 'selecionado' : 'selecionados'}
+                  </span>
                   <span className="bulk-sub">Ações em lote</span>
                 </div>
                 <div className="hide-on-desktop bulk-mobile-actions">
@@ -850,7 +984,7 @@ export default function AcoesEmLote() {
           title="Confirmar Exclusão em Lote"
           message={
             <span>
-              Tem certeza que deseja excluir <strong>{selecionados.length}</strong> item(ns) selecionado(s)?
+              Tem certeza que deseja excluir <strong>{selecionados.length === 1 ? '1 item selecionado' : `${selecionados.length} itens selecionados`}</strong>?
               <br />
               Itens ativos terão saída registrada no histórico. Itens inativos serão removidos sem registrar saída.
             </span>

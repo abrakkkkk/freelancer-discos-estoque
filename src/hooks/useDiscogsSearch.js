@@ -73,7 +73,7 @@ export function useDiscogsSearch() {
   }, [queryDiscogs, abortPreviousDiscogs]);
 
   const searchByBarcode = useCallback(async (barcode, { onSingleResult, onResults, onError } = {}) => {
-    if (!barcode) return;
+    if (!barcode) return [];
 
     setQueryDiscogs(barcode);
     setIsSearchingDiscogs(true);
@@ -83,7 +83,7 @@ export function useDiscogsSearch() {
     const signal = abortPreviousDiscogs();
     try {
       const data = await fetchDiscogs({ barcode }, signal);
-      const results = data?.results || [];
+      const results = Array.isArray(data?.results) ? data.results : [];
 
       if (results.length > 0) {
         if (results.length === 1 && onSingleResult) {
@@ -96,17 +96,19 @@ export function useDiscogsSearch() {
       } else if (onError) {
         onError(`Nenhum disco encontrado para o código de barras "${barcode}".`);
       }
+      return results;
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError') return [];
       console.error('Erro ao buscar código de barras no Discogs:', err);
       if (onError) onError('Erro ao buscar código de barras.');
+      return [];
     } finally {
       setIsSearchingDiscogs(false);
     }
   }, [abortPreviousDiscogs]);
 
   const searchByCatno = useCallback(async (catno, { onSingleResult, onResults, onError } = {}) => {
-    if (!catno) return;
+    if (!catno) return [];
 
     setQueryDiscogs(catno);
     setIsSearchingDiscogs(true);
@@ -116,7 +118,7 @@ export function useDiscogsSearch() {
     const signal = abortPreviousDiscogs();
     try {
       const data = await fetchDiscogs({ catno }, signal);
-      const results = data?.results || [];
+      const results = Array.isArray(data?.results) ? data.results : [];
 
       if (results.length > 0) {
         if (results.length === 1 && onSingleResult) {
@@ -129,10 +131,12 @@ export function useDiscogsSearch() {
       } else if (onError) {
         onError(`Nenhum resultado para o código "${catno}".`);
       }
+      return results;
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError') return [];
       console.error('Erro ao buscar catálogo no Discogs:', err);
       if (onError) onError('Erro ao buscar código de catálogo.');
+      return [];
     } finally {
       setIsSearchingDiscogs(false);
     }

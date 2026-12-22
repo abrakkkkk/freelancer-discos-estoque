@@ -1,12 +1,12 @@
 import { parseRecognizedPrice } from './priceRecognition.mjs';
 
 export const COVER_PRIMARY_MODELS = [
-  'gemini-helium',
-  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash',
 ];
 
-export const COVER_ESCALATION_MODEL = 'gemini-4-neon';
+export const COVER_ESCALATION_MODEL = 'gemini-4-helium';
 
 export const COVER_SYSTEM_PROMPT = `Identifique artista, título, ano e preço da capa de disco (vinil/CD).
 REGRAS:
@@ -51,7 +51,10 @@ export function normalizarConfianca(valor) {
 
 export function getThinkingConfigForModel(model) {
   const name = String(model || '').toLowerCase();
-  if (name === 'gemini-helium' || name.startsWith('gemini-4-')) {
+  if (name.includes('helium')) {
+    return { thinkingLevel: 'minimal' };
+  }
+  if (name.startsWith('gemini-4-')) {
     return { thinkingLevel: 'low' };
   }
   if (name.includes('flash') && !name.includes('lite')) {

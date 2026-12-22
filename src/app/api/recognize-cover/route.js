@@ -15,8 +15,8 @@ import {
 const recognitionCache = new Map();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 500;
-const PRIMARY_TIMEOUT_MS = 12000;
-const ESCALATION_TIMEOUT_MS = 15000;
+const PRIMARY_TIMEOUT_MS = 10000;
+const ESCALATION_TIMEOUT_MS = 10000;
 const COVER_NOT_RECOGNIZED = 'Capa não reconhecida. Tente ajustar o enquadramento, melhorar a iluminação ou utilizar o OCR da lombada.';
 
 function getImageHash(base64Data) {
@@ -148,7 +148,7 @@ export async function POST(request) {
     let finalResult = primaryResult;
     let rawForLog = primaryAttempt.text;
 
-    if (shouldEscalateCoverResult(primaryResult)) {
+    if (shouldEscalateCoverResult(primaryResult) && primaryAttempt.model !== COVER_ESCALATION_MODEL) {
       console.log(
         `[Cover Recognition] Resultado inicial insuficiente (${primaryAttempt.model}, confianca=${primaryResult?.confianca || 'nenhuma'}). Escalando para ${COVER_ESCALATION_MODEL}...`
       );

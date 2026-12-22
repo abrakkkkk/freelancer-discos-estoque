@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  COVER_ESCALATION_MODEL,
+  COVER_PRIMARY_MODELS,
   buildCoverGeminiPayload,
   extractCoverFieldsFromText,
   getThinkingConfigForModel,
@@ -12,9 +14,14 @@ import {
 } from './coverRecognition.mjs';
 
 describe('buildCoverGeminiPayload', () => {
+  it('prioritizes fast flash models and uses minimal-thinking helium on escalation', () => {
+    assert.equal(COVER_PRIMARY_MODELS[0], 'gemini-3.5-flash-lite');
+    assert.equal(COVER_ESCALATION_MODEL, 'gemini-4-helium');
+  });
+
   it('places systemPrompt in systemInstruction, image before text, and enforces responseSchema', () => {
     const payload = buildCoverGeminiPayload({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash',
       mimeType: 'image/jpeg',
       base64Data: 'AAAA',
     });
@@ -33,13 +40,14 @@ describe('buildCoverGeminiPayload', () => {
       'confianca',
     ]);
     assert.equal(payload.generationConfig.maxOutputTokens, 512);
-    assert.deepEqual(payload.generationConfig.thinkingConfig, { thinkingLevel: 'low' });
+    assert.deepEqual(payload.generationConfig.thinkingConfig, { thinkingBudget: 0 });
   });
 
   it('configures thinkingConfig appropriately per model family', () => {
-    assert.deepEqual(getThinkingConfigForModel('gemini-helium'), { thinkingLevel: 'low' });
+    assert.deepEqual(getThinkingConfigForModel('gemini-helium'), { thinkingLevel: 'minimal' });
+    assert.deepEqual(getThinkingConfigForModel('gemini-4-helium'), { thinkingLevel: 'minimal' });
     assert.deepEqual(getThinkingConfigForModel('gemini-4-neon'), { thinkingLevel: 'low' });
-    assert.deepEqual(getThinkingConfigForModel('gemini-3.8-flash'), { thinkingBudget: 0 });
+    assert.deepEqual(getThinkingConfigForModel('gemini-3.5-flash'), { thinkingBudget: 0 });
     assert.equal(getThinkingConfigForModel('gemini-3.5-flash-lite'), null);
 
     const litePayload = buildCoverGeminiPayload({
